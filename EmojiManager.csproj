@@ -13,6 +13,7 @@
     <TargetPlatformIdentifier>Windows</TargetPlatformIdentifier>
     <AssemblyVersion>1.2.5</AssemblyVersion>
     <FileVersion>1.2.5</FileVersion>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

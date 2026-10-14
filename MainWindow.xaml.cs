@@ -170,21 +170,10 @@ namespace EmojiManager
             {
                 _taskbarIcon = new TaskbarIcon();
 
-                // 设置托盘图标路径
+                // 托盘图标优先级：exe 旁的 icon.ico → exe 内嵌图标（单文件发布或只拷贝了 exe 时）→ 生成的默认图标
                 var iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "icon.ico");
-                if (File.Exists(iconPath))
-                {
-                    var bitmapImage = new System.Windows.Media.Imaging.BitmapImage();
-                    bitmapImage.BeginInit();
-                    bitmapImage.UriSource = new Uri(iconPath, UriKind.Absolute);
-                    bitmapImage.EndInit();
-                    _taskbarIcon.IconSource = bitmapImage;
-                }
-                else
-                {
-                    // 如果图标文件不存在，创建一个简单的默认图标
-                    _taskbarIcon.IconSource = CreateDefaultIcon;
-                }
+                var iconSource = File.Exists(iconPath) ? LoadBitmapFromFile(iconPath) : LoadEmbeddedApplicationIcon();
+                _taskbarIcon.IconSource = iconSource ?? CreateDefaultIcon;
 
                 _taskbarIcon.ToolTipText = "表情管理器";
 
@@ -223,6 +212,55 @@ namespace EmojiManager
                 // 如果托盘图标初始化失败，记录错误但继续运行
                 MessageBox.Show($"托盘图标初始化失败: {ex.Message}", "警告",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        private static System.Windows.Media.ImageSource? LoadBitmapFromFile(string path)
+        {
+            try
+            {
+                var bitmapImage = new System.Windows.Media.Imaging.BitmapImage();
+                bitmapImage.BeginInit();
+                bitmapImage.UriSource = new Uri(path, UriKind.Absolute);
+                // 立即读入内存，避免一直占用图标文件
+                bitmapImage.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bitmapImage.EndInit();
+                bitmapImage.Freeze();
+                return bitmapImage;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 读取 exe 内嵌的应用图标（来自项目文件中的 ApplicationIcon）
+        /// </summary>
+        private static System.Windows.Media.ImageSource? LoadEmbeddedApplicationIcon()
+        {
+            try
+            {
+                var exePath = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exePath))
+                {
+                    return null;
+                }
+
+                using var icon = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+                if (icon == null)
+                {
+                    return null;
+                }
+
+                var source = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+                    icon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                source.Freeze();
+                return source;
+            }
+            catch
+            {
+                return null;
             }
         }
 
