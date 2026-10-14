@@ -1150,6 +1150,8 @@ namespace EmojiManager
 
                 if (counters.HasSuccess)
                 {
+                    // 用户可能还要接着拖几张进来，本次显示期间不再因指针离开而自动隐藏
+                    _keepVisibleAfterDrop = true;
                     QueueEmojiReload();
                 }
             }
@@ -1377,6 +1379,7 @@ namespace EmojiManager
         {
             _isPinned = !_isPinned;
             _settings.IsPinned = _isPinned;
+            _temporaryTopmost = false; // 用户明确切换了钉住状态，拖拽时的临时置顶让位
             Topmost = _isPinned; // 根据钉住状态设置窗口置顶
             _ = UpdatePinnedState();
         }
@@ -1574,29 +1577,10 @@ namespace EmojiManager
 
         private void HideWindow()
         {
+            RestoreTemporaryTopmost();
+            _keepVisibleAfterDrop = false;
             Hide();
             _isVisible = false;
-        }
-
-        private void Window_Deactivated(object sender, EventArgs e)
-        {
-            SaveWindowState();
-
-            // 如果钉住了，不自动隐藏
-            if (_isPinned)
-                return;
-
-            // 延迟一下再隐藏，避免点击时立即隐藏
-            Task.Delay(100).ContinueWith(_ =>
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    if (_isVisible && !IsActive && !_isPinned)
-                    {
-                        HideWindow();
-                    }
-                });
-            });
         }
 
         private void OpenSettingsWindow()
