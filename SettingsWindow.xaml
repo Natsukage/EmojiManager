@@ -123,9 +123,30 @@
                               Style="{StaticResource ButtonStyle}" 
                               Click="BrowseEmojiPath_Click" Margin="10,0,0,0"/>
 
-                        <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" 
+                        <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
                                  Text="选择包含表情包图片的根目录"
                                  Foreground="#999999" FontSize="11" Margin="5,5,0,0"/>
+                    </Grid>
+                </GroupBox>
+
+                <!-- 忽略目录设置 -->
+                <GroupBox Header="忽略目录" Style="{StaticResource GroupBoxStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <TextBox Grid.Row="0" x:Name="txtIgnoredDirectories"
+                                 Style="{StaticResource TextBoxStyle}" Margin="5,0"
+                                 Height="56" AcceptsReturn="True" TextWrapping="Wrap"
+                                 VerticalContentAlignment="Top"
+                                 VerticalScrollBarVisibility="Auto"/>
+
+                        <TextBlock Grid.Row="1"
+                                 Text="不显示为表情分组的文件夹名，每行一个（也可用逗号、分号分隔）。按文件夹名匹配，任意层级的同名文件夹都会被忽略，格式修正也会跳过它们。"
+                                 Foreground="#999999" FontSize="11" Margin="5,5,5,10"
+                                 TextWrapping="Wrap"/>
                     </Grid>
                 </GroupBox>
 

@@ -114,6 +114,11 @@ namespace EmojiManager
         public List<string> PasteTargetProcesses { get; set; } = ["QQ"];
 
         /// <summary>
+        /// 忽略的目录名（任意层级按目录名匹配，忽略大小写），这些目录不显示为表情分组
+        /// </summary>
+        public List<string> IgnoredDirectories { get; set; } = [];
+
+        /// <summary>
         /// 加载设置
         /// </summary>
         public static Settings Load()

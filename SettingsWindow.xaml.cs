@@ -62,6 +62,7 @@ namespace EmojiManager
             chkEnableCtrlScrollResize.IsChecked = _settings.EnableCtrlScrollResize;
             chkEnableLegacyClipboard.IsChecked = _settings.EnableLegacyClipboardCompatibility;
             txtPasteTargetProcesses.Text = string.Join(Environment.NewLine, _settings.PasteTargetProcesses);
+            txtIgnoredDirectories.Text = string.Join(Environment.NewLine, _settings.IgnoredDirectories);
 
             UpdateHotkeyStatus("当前快捷键: " + _settings.HotkeyDisplayName, false);
         }
@@ -376,6 +377,7 @@ namespace EmojiManager
             _settings.EnableCtrlScrollResize = chkEnableCtrlScrollResize.IsChecked == true;
             _settings.EnableLegacyClipboardCompatibility = chkEnableLegacyClipboard.IsChecked == true;
             _settings.PasteTargetProcesses = ParseListText(txtPasteTargetProcesses.Text);
+            _settings.IgnoredDirectories = ParseListText(txtIgnoredDirectories.Text);
 
             // 如果限制数量减少了，需要裁剪现有的最近表情列表
             while (_settings.RecentEmojis.Count > _settings.RecentEmojisLimit)
@@ -481,7 +483,8 @@ namespace EmojiManager
                     }
                 });
 
-                var (corrected, skipped, errors) = await MainWindow.CorrectImageExtensions(txtEmojiPath.Text, progress);
+                var (corrected, skipped, errors) = await MainWindow.CorrectImageExtensions(
+                    txtEmojiPath.Text, ParseListText(txtIgnoredDirectories.Text), progress);
 
                 // 显示结果
                 var message = $"修正完成！\n修正：{corrected} 个文件\n跳过：{skipped} 个文件\n错误：{errors} 个文件";

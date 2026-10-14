@@ -312,6 +312,13 @@ namespace EmojiManager
 
         private void OnFileSystemChanged(object sender, FileSystemEventArgs e)
         {
+            // 忽略目录内的变化不影响显示；重命名时新旧路径都在忽略目录内才跳过（可能是移出了忽略目录）
+            if (IsInIgnoredDirectory(e.FullPath) &&
+                (e is not RenamedEventArgs renamed || IsInIgnoredDirectory(renamed.OldFullPath)))
+            {
+                return;
+            }
+
             // 检查是否应该处理此文件变化
             var shouldProcess = false;
             var extension = Path.GetExtension(e.FullPath).ToLower();
@@ -343,6 +350,32 @@ namespace EmojiManager
             {
                 QueueEmojiReload();
             }
+        }
+
+        /// <summary>
+        /// 路径是否位于（或本身就是）表情包目录下的某个忽略目录
+        /// </summary>
+        private bool IsInIgnoredDirectory(string fullPath)
+        {
+            var ignoredDirectories = _settings.IgnoredDirectories;
+            if (ignoredDirectories.Count == 0)
+            {
+                return false;
+            }
+
+            var relativePath = Path.GetRelativePath(_settings.EmojiBasePath, fullPath);
+            return relativePath
+                .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
+                .Any(segment => ignoredDirectories.Contains(segment, StringComparer.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// 目录名是否在忽略列表中
+        /// </summary>
+        private static bool IsIgnoredDirectory(string directoryPath, IReadOnlyCollection<string> ignoredDirectories)
+        {
+            return ignoredDirectories.Count > 0 &&
+                   ignoredDirectories.Contains(Path.GetFileName(directoryPath), StringComparer.OrdinalIgnoreCase);
         }
 
         private void QueueEmojiReload()
@@ -616,12 +649,13 @@ namespace EmojiManager
                 var baseThumbnailSize = _settings.BaseThumbnailSize;
                 var enableCtrlScrollResize = _settings.EnableCtrlScrollResize;
                 var recentEmojiScale = _settings.RecentEmojiScale;
+                var ignoredDirectories = _settings.IgnoredDirectories.ToList();
 
                 var dataObject = await Task.Run(() =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    var emojiData = ScanEmojiDirectory(basePath, cancellationToken);
+                    var emojiData = ScanEmojiDirectory(basePath, ignoredDirectories, cancellationToken);
 
                     // 构建最近表情文件夹
                     var recentFolder = new EmojiFolder
@@ -687,7 +721,7 @@ namespace EmojiManager
             }
         }
 
-        private List<EmojiFolder> ScanEmojiDirectory(string path, CancellationToken cancellationToken)
+        private List<EmojiFolder> ScanEmojiDirectory(string path, IReadOnlyCollection<string> ignoredDirectories, CancellationToken cancellationToken)
         {
             var result = new List<EmojiFolder>();
 
@@ -700,12 +734,15 @@ namespace EmojiManager
                 foreach (var dir in directories)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (IsIgnoredDirectory(dir, ignoredDirectories))
+                        continue;
+
                     var folder = new EmojiFolder
                     {
                         Name = Path.GetFileName(dir),
                         Path = dir,
                         Images = GetImages(dir, cancellationToken),
-                        Children = ScanEmojiDirectory(dir, cancellationToken)
+                        Children = ScanEmojiDirectory(dir, ignoredDirectories, cancellationToken)
                     };
 
                     if (folder.Images.Count > 0 || folder.Children.Count > 0)
@@ -816,9 +853,11 @@ namespace EmojiManager
         /// 修正指定目录下所有图片文件的扩展名
         /// </summary>
         /// <param name="rootPath">要处理的根目录路径</param>
+        /// <param name="ignoredDirectories">跳过的目录名</param>
         /// <param name="progress">进度回调</param>
         /// <returns>修正结果统计</returns>
-        public static async Task<(int corrected, int skipped, int errors)> CorrectImageExtensions(string rootPath, IProgress<ImageCorrectionProgress>? progress = null)
+        public static async Task<(int corrected, int skipped, int errors)> CorrectImageExtensions(
+            string rootPath, IReadOnlyCollection<string> ignoredDirectories, IProgress<ImageCorrectionProgress>? progress = null)
         {
             var correctedCount = 0;
             var skippedCount = 0;
@@ -830,9 +869,9 @@ namespace EmojiManager
             {
                 await Task.Run(() =>
                 {
-                    totalFiles = CountFilesSafe(rootPath);
+                    totalFiles = CountFilesSafe(rootPath, ignoredDirectories);
                     progress?.Report(new ImageCorrectionProgress(0, totalFiles));
-                    ProcessDirectory(rootPath, ref correctedCount, ref skippedCount, ref errorCount, ref processedCount, totalFiles, progress);
+                    ProcessDirectory(rootPath, ignoredDirectories, ref correctedCount, ref skippedCount, ref errorCount, ref processedCount, totalFiles, progress);
                     progress?.Report(new ImageCorrectionProgress(processedCount, totalFiles));
                 });
             }
@@ -843,11 +882,14 @@ namespace EmojiManager
 
             return (correctedCount, skippedCount, errorCount);
 
-            static int CountFilesSafe(string directory)
+            static int CountFilesSafe(string directory, IReadOnlyCollection<string> ignored)
             {
                 try
                 {
-                    return Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count();
+                    return Directory.EnumerateFiles(directory).Count() +
+                           Directory.EnumerateDirectories(directory)
+                               .Where(subdirectory => !IsIgnoredDirectory(subdirectory, ignored))
+                               .Sum(subdirectory => CountFilesSafe(subdirectory, ignored));
                 }
                 catch
                 {
@@ -857,6 +899,7 @@ namespace EmojiManager
 
             static void ProcessDirectory(
                 string directory,
+                IReadOnlyCollection<string> ignored,
                 ref int corrected,
                 ref int skipped,
                 ref int errors,
@@ -920,7 +963,10 @@ namespace EmojiManager
                     var subdirectories = Directory.GetDirectories(directory);
                     foreach (var subdirectory in subdirectories)
                     {
-                        ProcessDirectory(subdirectory, ref corrected, ref skipped, ref errors, ref processed, total, progress);
+                        if (IsIgnoredDirectory(subdirectory, ignored))
+                            continue;
+
+                        ProcessDirectory(subdirectory, ignored, ref corrected, ref skipped, ref errors, ref processed, total, progress);
                     }
                 }
                 catch
