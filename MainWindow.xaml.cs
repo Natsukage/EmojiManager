@@ -119,8 +119,8 @@ namespace EmojiManager
             _isPinned = _settings.IsPinned;
             Topmost = _isPinned;
 
-            // 窗口初始显示，让用户知道程序已启动
-            _isVisible = true;
+            // 窗口初始显示，让用户知道程序已启动；--hidden 启动时只驻留托盘
+            _isVisible = !App.StartHidden;
         }
 
         private void EnsureWindowInBounds()
@@ -375,14 +375,18 @@ namespace EmojiManager
             });
         }
 
-        private async void Window_Loaded(object sender, RoutedEventArgs e)
+        private void Window_SourceInitialized(object? sender, EventArgs e)
         {
-            // 注册热键
+            // 窗口句柄创建后立即注册热键。隐藏启动时窗口不会 Show，也不会触发 Loaded，
+            // 由 App 调用 EnsureHandle 创建句柄，热键照样可用
             _source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!;
             _source.AddHook(HwndHook);
             RegisterHotkey();
+        }
 
-            // 初始化WebView2
+        private async void Window_Loaded(object sender, RoutedEventArgs e)
+        {
+            // 初始化WebView2（隐藏启动时推迟到第一次显示窗口）
             await InitializeWebView();
         }
 
