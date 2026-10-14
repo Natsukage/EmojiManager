@@ -107,7 +107,8 @@
         #content {
             flex: 1;
             overflow-y: auto;
-            padding: 10px;
+            /* 顶部不留内边距，否则吸顶的文件夹标题上方会漏出一条滚动内容 */
+            padding: 0 10px 10px;
         }
 
         #status-bar {
@@ -144,6 +145,11 @@
             margin-bottom: 5px;
         }
 
+        #content > .folder:first-child {
+            margin-top: 10px;
+        }
+
+        /* 展开的文件夹滚动时标题吸顶；子文件夹标题按层级依次排在上级标题下方（--depth 由脚本设置） */
         .folder-header {
             display: flex;
             align-items: center;
@@ -152,7 +158,9 @@
             border-radius: 4px;
             cursor: pointer;
             transition: background 0.2s;
-            position: relative;
+            position: sticky;
+            top: calc(var(--depth, 0) * var(--folder-header-height, 30px));
+            z-index: calc(30 - var(--depth, 0));
         }
 
             .folder-header:hover {
@@ -331,6 +339,22 @@
             ::-webkit-scrollbar-thumb:hover {
                 background: #666;
             }
+
+        /* 文件夹折叠后标题闪烁一次，提示收起后所在的位置 */
+        .folder-header.highlight-fold {
+            animation: highlight-fold 0.9s ease-out;
+        }
+
+        @keyframes highlight-fold {
+            0% {
+                background: #0078d4;
+                box-shadow: 0 0 0 2px rgba(0, 120, 212, 0.6);
+            }
+            100% {
+                background: #2d2d2d;
+                box-shadow: 0 0 0 2px rgba(0, 120, 212, 0);
+            }
+        }
 
         /* 右键菜单样式 */
         #context-menu {
@@ -846,6 +870,32 @@
             filteredData.forEach(folder => {
                 renderFolder(folder, content, '');
             });
+
+            // 记下标题高度，子文件夹标题吸顶时按层级依次排在上级标题下方
+            const firstHeader = content.querySelector('.folder-header');
+            if (firstHeader && firstHeader.offsetHeight > 0) {
+                content.style.setProperty('--folder-header-height', firstHeader.offsetHeight + 'px');
+            }
+        }
+
+        // 折叠后若标题已被滚出视口（在吸顶位置之上），滚动使其回到吸顶位置；标题仍可见时不滚动
+        function scrollHeaderIntoViewIfHidden(header) {
+            const container = document.getElementById('content');
+            const stickyTop = parseFloat(getComputedStyle(header).top) || 0;
+            const offset = header.getBoundingClientRect().top - container.getBoundingClientRect().top - stickyTop;
+            if (offset < 0) {
+                container.scrollTop += offset;
+            }
+        }
+
+        // 标题闪烁一次；先移除再添加类名，保证连续折叠时动画能重新触发
+        function flashHighlight(header) {
+            header.classList.remove('highlight-fold');
+            void header.offsetWidth;
+            header.classList.add('highlight-fold');
+            header.addEventListener('animationend', () => {
+                header.classList.remove('highlight-fold');
+            }, { once: true });
         }
 
         function renderFolder(folder, parent, pathPrefix) {
@@ -883,6 +933,8 @@
             const header = document.createElement('div');
             header.className = 'folder-header';
             header.dataset.folderPath = folder.Path;
+            // 文件夹层级（顶层为 0），决定吸顶时的位置
+            header.style.setProperty('--depth', pathPrefix ? pathPrefix.split('/').length - 1 : 0);
             header.innerHTML = `
                         <svg class='folder-arrow${isExpanded ? ' expanded' : ''}' viewBox='0 0 16 16' fill='currentColor'>
                             <path d='M6 12l6-6-6-6v12z'/>
@@ -960,6 +1012,9 @@
                     if (content.dataset.rendered === '1') {
                         clearFolderContent(content);
                     }
+                    // 收起后提示文件夹所在位置
+                    scrollHeaderIntoViewIfHidden(header);
+                    flashHighlight(header);
                 }
             };
 
