@@ -1053,22 +1053,15 @@
                     return;
                 }
 
-                const files = [];
+                // 先同步收集文件引用：第一次 await 之后 dataTransfer 就进入保护模式，后续文件无法再读取
+                const imageFiles = Array.from(e.dataTransfer.files).filter(file => file.type.startsWith('image/'));
 
-                // 处理拖放的文件
-                for (let i = 0; i < e.dataTransfer.files.length; i++) {
-                    const file = e.dataTransfer.files[i];
-                    if (file.type.startsWith('image/')) {
-                        // 读取文件内容
-                        const content = await readFileAsBase64(file);
-                        files.push({
-                            name: file.name,
-                            content: content
-                        });
-                    }
-                }
+                if (imageFiles.length > 0) {
+                    const files = await Promise.all(imageFiles.map(async file => ({
+                        name: file.name,
+                        content: await readFileAsBase64(file)
+                    })));
 
-                if (files.length > 0) {
                     window.chrome.webview.postMessage(JSON.stringify({
                         type: 'dropFiles',
                         files: files,
