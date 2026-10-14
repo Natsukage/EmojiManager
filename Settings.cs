@@ -117,8 +117,9 @@ namespace EmojiManager
                 if (File.Exists(SettingsPath))
                 {
                     var json = File.ReadAllText(SettingsPath);
-                    var settings = JsonSerializer.Deserialize<Settings>(json, JsonOptions);
-                    return settings ?? new Settings();
+                    var settings = JsonSerializer.Deserialize<Settings>(json, JsonOptions) ?? new Settings();
+                    settings.NormalizeLibraryPaths();
+                    return settings;
                 }
             }
             catch (Exception ex)
@@ -142,6 +143,7 @@ namespace EmojiManager
                     Directory.CreateDirectory(directory);
                 }
 
+                NormalizeLibraryPaths();
                 var json = JsonSerializer.Serialize(this, JsonOptions);
                 File.WriteAllText(SettingsPath, json);
             }
@@ -149,6 +151,32 @@ namespace EmojiManager
             {
                 MessageBox.Show($"保存设置失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+        }
+
+        /// <summary>
+        /// 归一化表情库根路径，以及包含库根的最近使用列表（去掉空项与归一化后重复的项）。
+        /// 在读写设置时调用，保证扫描结果与最近使用列表中的路径形态一致
+        /// </summary>
+        private void NormalizeLibraryPaths()
+        {
+            EmojiBasePath = LibraryPath.Normalize(EmojiBasePath);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var normalized = new List<string>(RecentEmojis.Count);
+            foreach (var path in RecentEmojis)
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                var normalizedPath = LibraryPath.Normalize(path);
+                if (seen.Add(normalizedPath))
+                {
+                    normalized.Add(normalizedPath);
+                }
+            }
+            RecentEmojis = normalized;
         }
 
         /// <summary>

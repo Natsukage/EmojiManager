@@ -1269,11 +1269,15 @@ namespace EmojiManager
         /// <param name="filePath">文件路径</param>
         private void OpenFileLocation(string filePath)
         {
+            // explorer 的 /select 只认反斜杠路径，交给它之前先归一化
+            filePath = LibraryPath.Normalize(filePath);
+
             try
             {
-                if (!File.Exists(filePath))
+                // 文件夹右键菜单也会走到这里，所以文件和文件夹都要接受
+                if (!Path.Exists(filePath))
                 {
-                    _ = ShowToast("文件不存在", ToastType.Error);
+                    _ = ShowToast("文件或文件夹不存在", ToastType.Error);
                     return;
                 }
 
