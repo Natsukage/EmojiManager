@@ -1046,8 +1046,22 @@ namespace EmojiManager
                 _ => "info"
             };
 
-            await WebView.CoreWebView2.ExecuteScriptAsync(
-                $"handleMessage({{type: 'showToast', text: '{message.Replace("'", "\\'")}', toastType: '{toastTypeStr}'}})");
+            await PostToPage(new { type = "showToast", text = message, toastType = toastTypeStr });
+        }
+
+        /// <summary>
+        /// 向页面的 handleMessage 发送消息。消息经 JSON 序列化后再拼进脚本，
+        /// 文本中的引号、换行、反斜杠都不会破坏脚本语法
+        /// </summary>
+        private async Task PostToPage(object message)
+        {
+            if (WebView?.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            var json = JsonSerializer.Serialize(message, JsonOptions);
+            await WebView.CoreWebView2.ExecuteScriptAsync($"handleMessage({json})");
         }
 
         private async Task UpdateRecentEmojisOnly()
