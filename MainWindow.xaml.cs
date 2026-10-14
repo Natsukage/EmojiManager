@@ -1128,11 +1128,7 @@ namespace EmojiManager
             if (files == null || files.Count == 0)
                 return;
 
-            var successCount = 0;
-            var skippedCount = 0;
-            var renamedCount = 0;
-            var formatCorrectedCount = 0;
-            var invalidFileCount = 0;
+            var counters = new SaveCounters();
 
             try
             {
@@ -1143,72 +1139,12 @@ namespace EmojiManager
 
                     // 将Base64内容解码为字节数组
                     var bytes = Convert.FromBase64String(fileData.Content);
-
-                    // 检测文件的实际图像格式
-                    var actualFormat = ImageFormatDetector.DetectImageFormat(bytes);
-                    if (actualFormat == null)
-                    {
-                        // 不是有效的图像文件，跳过
-                        invalidFileCount++;
-                        continue;
-                    }
-
-                    // 获取原始文件名（不含扩展名）
-                    var originalNameWithoutExt = Path.GetFileNameWithoutExtension(fileData.Name);
-                    var originalExt = Path.GetExtension(fileData.Name).TrimStart('.').ToLower();
-
-                    // 确定最终的文件名（使用正确的扩展名）
-                    var finalFileName = $"{originalNameWithoutExt}.{actualFormat}";
-                    var destPath = Path.Combine(targetPath, finalFileName);
-
-                    // 记录是否进行了格式修正
-                    var isFormatCorrected = !string.IsNullOrEmpty(originalExt) &&
-                                          originalExt != actualFormat &&
-                                          originalExt != "null"; // QQNT可能生成.null文件
-
-                    // 检查文件是否已存在（使用正确的扩展名）
-                    if (File.Exists(destPath))
-                    {
-                        // 如果是MD5文件名且文件已存在，跳过
-                        if (IsMd5FileName(originalNameWithoutExt))
-                        {
-                            skippedCount++;
-                            continue;
-                        }
-
-                        // 非MD5文件名，添加数字后缀
-                        var counter = 1;
-                        while (File.Exists(destPath))
-                        {
-                            destPath = Path.Combine(targetPath, $"{originalNameWithoutExt}_{counter}.{actualFormat}");
-                            counter++;
-                        }
-                        renamedCount++;
-                    }
-
-                    // 写入文件
-                    await File.WriteAllBytesAsync(destPath, bytes);
-                    successCount++;
-
-                    if (isFormatCorrected)
-                        formatCorrectedCount++;
+                    counters.Apply(await SaveImageToFolder(targetPath, fileData.Name, bytes));
                 }
 
-                // 构建提示信息
-                var messages = new List<string>();
-                if (successCount > 0) messages.Add($"{successCount} 个文件");
-                if (formatCorrectedCount > 0) messages.Add($"{formatCorrectedCount} 个格式修正");
-                if (skippedCount > 0) messages.Add($"{skippedCount} 个重复");
-                if (renamedCount > 0) messages.Add($"{renamedCount} 个重命名");
-                if (invalidFileCount > 0) messages.Add($"{invalidFileCount} 个无效");
+                await ShowToast(counters.BuildToastMessage(), counters.HasSuccess ? ToastType.Success : ToastType.Info);
 
-                var message = messages.Count > 0
-                    ? $"添加完成：{string.Join("，", messages)}"
-                    : "没有添加任何文件";
-
-                await ShowToast(message, successCount > 0 ? ToastType.Success : ToastType.Info);
-
-                if (successCount > 0)
+                if (counters.HasSuccess)
                 {
                     QueueEmojiReload();
                 }
@@ -1216,6 +1152,107 @@ namespace EmojiManager
             catch (Exception ex)
             {
                 await ShowToast($"添加失败: {ex.Message}", ToastType.Error);
+            }
+        }
+
+        /// <summary>
+        /// 把一张图片保存到目标文件夹：按实际格式修正扩展名，
+        /// 同名时 MD5 文件名视为重复跳过，其他文件名追加数字后缀
+        /// </summary>
+        private static async Task<SaveOutcome> SaveImageToFolder(string targetPath, string originalName, byte[] bytes)
+        {
+            // 检测文件的实际图像格式
+            var actualFormat = ImageFormatDetector.DetectImageFormat(bytes);
+            if (actualFormat == null)
+            {
+                // 不是有效的图像文件，跳过
+                return new SaveOutcome(Invalid: true);
+            }
+
+            // 获取原始文件名（不含扩展名）；去掉可能带入的目录部分，没有文件名时自动命名
+            var safeFileName = Path.GetFileName(originalName);
+            var originalNameWithoutExt = Path.GetFileNameWithoutExtension(safeFileName);
+            if (string.IsNullOrWhiteSpace(originalNameWithoutExt))
+            {
+                originalNameWithoutExt = CreateAutoImageName();
+            }
+            var originalExt = Path.GetExtension(safeFileName).TrimStart('.').ToLower();
+
+            // 确定最终的文件名（使用正确的扩展名）
+            var destPath = Path.Combine(targetPath, $"{originalNameWithoutExt}.{actualFormat}");
+
+            // 记录是否进行了格式修正
+            var isFormatCorrected = !string.IsNullOrEmpty(originalExt) &&
+                                    originalExt != actualFormat &&
+                                    originalExt != "null"; // QQNT可能生成.null文件
+            var renamed = false;
+
+            // 检查文件是否已存在（使用正确的扩展名）
+            if (File.Exists(destPath))
+            {
+                // 如果是MD5文件名且文件已存在，跳过
+                if (IsMd5FileName(originalNameWithoutExt))
+                {
+                    return new SaveOutcome(Skipped: true);
+                }
+
+                // 非MD5文件名，添加数字后缀
+                var counter = 1;
+                while (File.Exists(destPath))
+                {
+                    destPath = Path.Combine(targetPath, $"{originalNameWithoutExt}_{counter}.{actualFormat}");
+                    counter++;
+                }
+                renamed = true;
+            }
+
+            // 写入文件
+            await File.WriteAllBytesAsync(destPath, bytes);
+            return new SaveOutcome(Success: true, Renamed: renamed, FormatCorrected: isFormatCorrected);
+        }
+
+        /// <summary>
+        /// 没有来源文件名时使用的自动文件名（不含扩展名）
+        /// </summary>
+        private static string CreateAutoImageName() => $"image_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
+
+        private record SaveOutcome(
+            bool Success = false, bool Skipped = false, bool Renamed = false, bool FormatCorrected = false, bool Invalid = false);
+
+        /// <summary>
+        /// 汇总多张图片的保存结果并生成提示信息
+        /// </summary>
+        private sealed class SaveCounters
+        {
+            private int _success;
+            private int _skipped;
+            private int _renamed;
+            private int _formatCorrected;
+            private int _invalid;
+
+            public bool HasSuccess => _success > 0;
+
+            public void Apply(SaveOutcome outcome)
+            {
+                if (outcome.Success) _success++;
+                if (outcome.Skipped) _skipped++;
+                if (outcome.Renamed) _renamed++;
+                if (outcome.FormatCorrected) _formatCorrected++;
+                if (outcome.Invalid) _invalid++;
+            }
+
+            public string BuildToastMessage()
+            {
+                var messages = new List<string>();
+                if (_success > 0) messages.Add($"{_success} 个文件");
+                if (_formatCorrected > 0) messages.Add($"{_formatCorrected} 个格式修正");
+                if (_skipped > 0) messages.Add($"{_skipped} 个重复");
+                if (_renamed > 0) messages.Add($"{_renamed} 个重命名");
+                if (_invalid > 0) messages.Add($"{_invalid} 个无效");
+
+                return messages.Count > 0
+                    ? $"添加完成：{string.Join("，", messages)}"
+                    : "没有添加任何文件";
             }
         }
 
