@@ -108,6 +108,12 @@ namespace EmojiManager
         public double RecentEmojiScale { get; set; } = 1.0;
 
         /// <summary>
+        /// 自动粘贴的目标进程（进程名包含其中任一项即可，忽略大小写与 .exe 后缀）。
+        /// 为空时点击表情只复制不粘贴
+        /// </summary>
+        public List<string> PasteTargetProcesses { get; set; } = ["QQ"];
+
+        /// <summary>
         /// 加载设置
         /// </summary>
         public static Settings Load()

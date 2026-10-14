@@ -442,6 +442,27 @@
                     </Grid>
                 </GroupBox>
 
+                <!-- 自动粘贴设置 -->
+                <GroupBox Header="自动粘贴" Style="{StaticResource GroupBoxStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <TextBox Grid.Row="0" x:Name="txtPasteTargetProcesses"
+                                 Style="{StaticResource TextBoxStyle}" Margin="5,0"
+                                 Height="64" AcceptsReturn="True" TextWrapping="Wrap"
+                                 VerticalContentAlignment="Top"
+                                 VerticalScrollBarVisibility="Auto"/>
+
+                        <TextBlock Grid.Row="1"
+                                 Text="点击表情后自动粘贴的目标程序进程名，每行一个（也可用逗号、分号分隔），进程名包含该文字即可，如 QQ、Weixin。留空则只复制到剪贴板、不自动粘贴。"
+                                 Foreground="#999999" FontSize="11" Margin="5,5,5,10"
+                                 TextWrapping="Wrap"/>
+                    </Grid>
+                </GroupBox>
+
                 <!-- 剪贴板兼容设置 -->
                 <GroupBox Header="剪贴板兼容" Style="{StaticResource GroupBoxStyle}">
                     <Grid>

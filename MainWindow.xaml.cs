@@ -64,7 +64,6 @@ namespace EmojiManager
         private const uint KeyeventfKeyup = 0x0002;
 
         private IntPtr _lastActiveWindow = IntPtr.Zero;
-        private bool _shouldPasteAfterDeactivate;
         private IntPtr _previousForegroundWindow = IntPtr.Zero;
 
         public MainWindow()
@@ -186,8 +185,6 @@ namespace EmojiManager
                     }
                     else
                     {
-                        // 使用之前记录的前台窗口，而不是当前的（可能已经不是QQNT了）
-                        _lastActiveWindow = _previousForegroundWindow;
                         ShowWindowFromTray();
                     }
                 };
@@ -301,8 +298,10 @@ namespace EmojiManager
                 if (_isVisible)
                     return;
                 var currentForeground = GetForegroundWindow();
-                // 避免记录自己的窗口句柄
-                if (currentForeground != new WindowInteropHelper(this).Handle)
+                // 不记录自己的窗口、任务栏/桌面以及不可见的窗口：
+                // 点击托盘或任务栏唤起时焦点会短暂落到任务栏上，记录它会导致粘贴目标错误
+                if (currentForeground != new WindowInteropHelper(this).Handle &&
+                    IsUsableTargetWindow(currentForeground))
                 {
                     _previousForegroundWindow = currentForeground;
                 }
@@ -1023,24 +1022,21 @@ namespace EmojiManager
                 {
                     case "copyImage":
                         await CopyImageToClipboard(data.Path);
-                        
+                        _copyGeneration++;
+
                         // 记录到最近使用表情
                         _settings.AddRecentEmoji(data.Path);
 
                         // 只更新最近表情分组，避免全量刷新
                         await UpdateRecentEmojisOnly();
 
-                        _shouldPasteAfterDeactivate = true; // 设置粘贴标志
                         if (!_isPinned)
                         {
                             HideWindow();
                         }
-                        else
-                        {
-                            // 即使钉住也要还原焦点并粘贴
-                            RestoreFocusAndPaste();
-                            _shouldPasteAfterDeactivate = false; // 立即重置标志
-                        }
+
+                        // 钉住时不隐藏窗口，但同样要还原焦点并粘贴
+                        RestoreFocusAndPaste();
                         break;
 
                     case "hideWindow":
@@ -1433,32 +1429,6 @@ namespace EmojiManager
             }
         }
 
-        private void RestoreFocusAndPaste()
-        {
-            if (_lastActiveWindow != IntPtr.Zero)
-            {
-                // 还原焦点到之前的窗口
-                SetForegroundWindow(_lastActiveWindow);
-
-                // 检查是否是QQ窗口
-                if (IsQQWindow(_lastActiveWindow))
-                {
-                    // 延迟一下确保焦点切换完成
-                    Task.Delay(100).ContinueWith(_ =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            // 发送 Ctrl+V
-                            keybd_event(VkControl, 0, 0, UIntPtr.Zero);
-                            keybd_event(VkV, 0, 0, UIntPtr.Zero);
-                            keybd_event(VkV, 0, KeyeventfKeyup, UIntPtr.Zero);
-                            keybd_event(VkControl, 0, KeyeventfKeyup, UIntPtr.Zero);
-                        });
-                    });
-                }
-            }
-        }
-
         /// <summary>
         /// 在资源管理器中打开文件位置
         /// </summary>
@@ -1558,25 +1528,6 @@ namespace EmojiManager
             }
         }
 
-        private static bool IsQQWindow(IntPtr hWnd)
-        {
-            try
-            {
-                GetWindowThreadProcessId(hWnd, out var processId);
-                var process = Process.GetProcessById((int)processId);
-                var processName = process.ProcessName.ToLower();
-
-                // 检查各种QQ相关进程
-                return processName.Contains("qq") &&
-                       !processName.Contains("qqmusic") &&
-                       !processName.Contains("qqbrowser");
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private IntPtr HwndHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             const int wmHotkey = 0x0312;
@@ -1599,16 +1550,22 @@ namespace EmojiManager
 
         private void ShowWindow()
         {
-            _lastActiveWindow = GetForegroundWindow();
-            Show();
-            Activate();
-            WebView.Focus();
-            _isVisible = true;
+            RecordForegroundWindowOnShow();
+            ShowCore();
         }
 
         private void ShowWindowFromTray()
         {
-            // 从托盘显示窗口，不重新获取前台窗口（已在点击事件中获取）
+            // 点击托盘时前台是任务栏，所以使用隐藏期间定时记录的前台窗口
+            _lastActiveWindow = IsUsableTargetWindow(_previousForegroundWindow)
+                ? _previousForegroundWindow
+                : IntPtr.Zero;
+            RecordForegroundWindowOnShow();
+            ShowCore();
+        }
+
+        private void ShowCore()
+        {
             Show();
             Activate();
             WebView.Focus();
@@ -1619,13 +1576,6 @@ namespace EmojiManager
         {
             Hide();
             _isVisible = false;
-
-            // 如果是点击表情后隐藏窗口，执行粘贴操作
-            if (_shouldPasteAfterDeactivate)
-            {
-                RestoreFocusAndPaste();
-                _shouldPasteAfterDeactivate = false; // 重置标志
-            }
         }
 
         private void Window_Deactivated(object sender, EventArgs e)
