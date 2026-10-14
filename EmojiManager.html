@@ -415,6 +415,10 @@
             <span class="context-menu-icon">📁</span>
             <span>打开目录</span>
         </div>
+        <div class="context-menu-item" id="menu-paste-image" style="display: none;">
+            <span class="context-menu-icon">📋</span>
+            <span>粘贴图片</span>
+        </div>
         <div class="context-menu-item" id="menu-reset-scale" style="display: none;">
             <span class="context-menu-icon">🔄</span>
             <span>重置缩放倍率</span>
@@ -446,6 +450,9 @@
         let currentPreviewPath = '';
         let isPinned = false;
         let contextMenuTarget = null;
+        // 文件夹右键菜单要等宿主检查完剪贴板才弹出，用请求号丢弃过期的回复
+        let pendingFolderContextMenu = null;
+        let folderContextMenuRequestId = 0;
         let enableFilenameSearch = false;
         let baseThumbnailSize = 80;
         let enableCtrlScrollResize = true;
@@ -903,29 +910,22 @@
                     element: header
                 };
                 
-                // 显示/隐藏重置缩放选项
-                const resetScaleItem = document.getElementById('menu-reset-scale');
-                const openLocationItem = document.getElementById('menu-open-location');
-                const deleteItem = document.getElementById('menu-delete');
-                const setRemarkItem = document.getElementById('menu-set-remark');
-                
                 // 检查是否有自定义缩放（包括最近使用表情）
-                const hasCustomScale = (folder.Path === '' || folder.Path === null) ? 
-                    folderScales[''] !== undefined : 
+                const hasCustomScale = (folder.Path === '' || folder.Path === null) ?
+                    folderScales[''] !== undefined :
                     folderScales[folder.Path] !== undefined;
-                    
-                if (hasCustomScale) {
-                    resetScaleItem.style.display = 'block';
-                } else {
-                    resetScaleItem.style.display = 'none';
-                }
-                
-                // 文件夹标题右键菜单，隐藏删除选项和备注选项
-                openLocationItem.style.display = 'block';
-                deleteItem.style.display = 'none';
-                if (setRemarkItem) setRemarkItem.style.display = 'none';
-                
-                showContextMenu(e.clientX, e.clientY);
+
+                // 先请宿主检查剪贴板里有没有可粘贴的图片，收到 showFolderContextMenu 回复后再弹出菜单
+                const requestId = ++folderContextMenuRequestId;
+                pendingFolderContextMenu = { requestId, hasCustomScale };
+
+                window.chrome.webview.postMessage(JSON.stringify({
+                    type: 'prepareFolderContextMenu',
+                    targetPath: folder.Path,
+                    x: e.clientX,
+                    y: e.clientY,
+                    requestId
+                }));
             });
 
             header.onclick = () => {
@@ -1175,10 +1175,12 @@
             item.oncontextmenu = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                pendingFolderContextMenu = null;
                 contextMenuTarget = imagePath;
-                
+
                 // 恢复显示所有选项
                 document.getElementById('menu-open-location').style.display = 'block';
+                document.getElementById('menu-paste-image').style.display = 'none';
                 document.getElementById('menu-delete').style.display = 'block';
                 document.getElementById('menu-reset-scale').style.display = 'none';
                 const setRemarkItem = document.getElementById('menu-set-remark');
@@ -1367,6 +1369,7 @@
         function hideContextMenu() {
             document.getElementById('context-menu').style.display = 'none';
             contextMenuTarget = null;
+            pendingFolderContextMenu = null;
         }
 
         // 右键菜单项点击事件
@@ -1376,6 +1379,16 @@
                 window.chrome.webview.postMessage(JSON.stringify({
                     type: 'openLocation',
                     path: targetPath
+                }));
+                hideContextMenu();
+            }
+        };
+
+        document.getElementById('menu-paste-image').onclick = () => {
+            if (contextMenuTarget && contextMenuTarget.type === 'folder-header' && contextMenuTarget.folderPath) {
+                window.chrome.webview.postMessage(JSON.stringify({
+                    type: 'pasteClipboardImage',
+                    targetPath: contextMenuTarget.folderPath
                 }));
                 hideContextMenu();
             }
@@ -1627,7 +1640,32 @@
         function handleMessage(message) {
             if (message.type === 'showToast') {
                 showToast(message.text, message.toastType);
+            } else if (message.type === 'showFolderContextMenu') {
+                showFolderContextMenu(message);
             }
+        }
+
+        function showFolderContextMenu(message) {
+            // 回复已过期（期间又右键了别处或菜单已关闭）
+            if (!pendingFolderContextMenu || pendingFolderContextMenu.requestId !== message.requestId) {
+                return;
+            }
+            if (!contextMenuTarget || contextMenuTarget.type !== 'folder-header') {
+                pendingFolderContextMenu = null;
+                return;
+            }
+
+            // 「最近使用」分组没有对应的文件夹，不显示打开目录和粘贴图片
+            const isRealFolder = !!contextMenuTarget.folderPath;
+            document.getElementById('menu-reset-scale').style.display = pendingFolderContextMenu.hasCustomScale ? 'block' : 'none';
+            document.getElementById('menu-open-location').style.display = isRealFolder ? 'block' : 'none';
+            document.getElementById('menu-paste-image').style.display = isRealFolder && message.canPasteImage ? 'block' : 'none';
+            document.getElementById('menu-delete').style.display = 'none';
+            const setRemarkItem = document.getElementById('menu-set-remark');
+            if (setRemarkItem) setRemarkItem.style.display = 'none';
+
+            pendingFolderContextMenu = null;
+            showContextMenu(message.x, message.y);
         }
     </script>
 </body>

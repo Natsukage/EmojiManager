@@ -1055,6 +1055,14 @@ namespace EmojiManager
                         await HandleDropFiles(data.Files, data.TargetPath);
                         break;
 
+                    case "prepareFolderContextMenu":
+                        await ShowFolderContextMenu(data.TargetPath, data.X, data.Y, data.RequestId);
+                        break;
+
+                    case "pasteClipboardImage":
+                        await PasteClipboardImageToFolder(data.TargetPath);
+                        break;
+
                     case "openLocation":
                         OpenFileLocation(data.Path);
                         break;
@@ -1153,6 +1161,119 @@ namespace EmojiManager
             {
                 await ShowToast($"添加失败: {ex.Message}", ToastType.Error);
             }
+        }
+
+        /// <summary>
+        /// 把剪贴板中的图片粘贴到文件夹：优先取复制的图片文件（保留原文件名），
+        /// 没有文件时取位图数据并编码为 PNG
+        /// </summary>
+        private async Task PasteClipboardImageToFolder(string targetPath)
+        {
+            if (string.IsNullOrWhiteSpace(targetPath) || !Directory.Exists(targetPath))
+            {
+                await ShowToast("目标目录不存在", ToastType.Error);
+                return;
+            }
+
+            var counters = new SaveCounters();
+
+            try
+            {
+                var handledClipboardContent = false;
+
+                if (Clipboard.ContainsFileDropList())
+                {
+                    foreach (var filePath in Clipboard.GetFileDropList().Cast<string>())
+                    {
+                        // 先按扩展名粗筛，避免把大体积的非图片文件整个读进内存
+                        if (!File.Exists(filePath) || !IsLikelyImageFile(filePath))
+                            continue;
+
+                        var bytes = await File.ReadAllBytesAsync(filePath);
+                        counters.Apply(await SaveImageToFolder(targetPath, Path.GetFileName(filePath), bytes));
+                        handledClipboardContent = true;
+                    }
+                }
+
+                if (!handledClipboardContent && Clipboard.ContainsImage())
+                {
+                    var bitmapSource = Clipboard.GetImage();
+                    if (bitmapSource != null)
+                    {
+                        var pngBytes = EncodeBitmapSourceToPng(bitmapSource);
+                        counters.Apply(await SaveImageToFolder(targetPath, $"{CreateAutoImageName()}.png", pngBytes));
+                        handledClipboardContent = true;
+                    }
+                }
+
+                if (!handledClipboardContent)
+                {
+                    await ShowToast("剪贴板中没有可添加的图片", ToastType.Info);
+                    return;
+                }
+
+                await ShowToast(counters.BuildToastMessage(), counters.HasSuccess ? ToastType.Success : ToastType.Info);
+
+                if (counters.HasSuccess)
+                {
+                    QueueEmojiReload();
+                }
+            }
+            catch (Exception ex)
+            {
+                await ShowToast($"粘贴失败: {ex.Message}", ToastType.Error);
+            }
+        }
+
+        /// <summary>
+        /// 检查剪贴板后让页面弹出文件夹右键菜单（剪贴板里有图片时才显示「粘贴图片」）
+        /// </summary>
+        private async Task ShowFolderContextMenu(string targetPath, double x, double y, int requestId)
+        {
+            var canPasteImage = false;
+            if (!string.IsNullOrWhiteSpace(targetPath) && Directory.Exists(targetPath))
+            {
+                try
+                {
+                    canPasteImage = HasClipboardImageContent();
+                }
+                catch (Exception ex)
+                {
+                    // 剪贴板被其他程序占用时提示，但不阻止菜单弹出
+                    await ShowToast($"无法读取剪贴板: {ex.Message}", ToastType.Error);
+                }
+            }
+
+            await PostToPage(new { type = "showFolderContextMenu", x, y, canPasteImage, requestId });
+        }
+
+        // QQNT 复制出的图片可能带 .null 扩展名
+        private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".ico", ".null"
+        };
+
+        private static bool IsLikelyImageFile(string filePath) => ImageExtensions.Contains(Path.GetExtension(filePath));
+
+        private static bool HasClipboardImageContent()
+        {
+            if (Clipboard.ContainsFileDropList() &&
+                Clipboard.GetFileDropList().Cast<string>().Any(path => File.Exists(path) && IsLikelyImageFile(path)))
+            {
+                return true;
+            }
+
+            return Clipboard.ContainsImage();
+        }
+
+        private static byte[] EncodeBitmapSourceToPng(System.Windows.Media.Imaging.BitmapSource bitmapSource)
+        {
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmapSource));
+
+            using var stream = new MemoryStream();
+            encoder.Save(stream);
+            return stream.ToArray();
         }
 
         /// <summary>
@@ -2122,6 +2243,9 @@ namespace EmojiManager
         public string Path { get; set; } = string.Empty;
         public List<FileData> Files { get; set; } = [];
         public string TargetPath { get; set; } = string.Empty;
+        public double X { get; set; }
+        public double Y { get; set; }
+        public int RequestId { get; set; }
     }
 
     public class FileData
