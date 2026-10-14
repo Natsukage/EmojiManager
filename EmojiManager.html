@@ -1457,6 +1457,8 @@
                     document.getElementById('remark-save').click();
                 } else if (e.key === 'Escape') {
                     document.getElementById('remark-cancel').click();
+                    // 只关闭备注弹窗，不再冒泡到文档级 ESC 处理而隐藏窗口
+                    e.stopPropagation();
                 }
             });
         }
@@ -1468,10 +1470,20 @@
             }
         });
 
-        // 按ESC键隐藏菜单
+        // ESC键：有浮层时先关闭浮层，没有浮层才隐藏窗口
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
+            if (e.key !== 'Escape') {
+                return;
+            }
+
+            if (document.getElementById('context-menu').style.display === 'block') {
                 hideContextMenu();
+            } else if (document.getElementById('remark-modal').style.display === 'flex') {
+                document.getElementById('remark-cancel').click();
+            } else if (currentPreviewPath) {
+                hidePreview();
+            } else {
+                window.chrome.webview.postMessage(JSON.stringify({ type: 'hideWindow' }));
             }
         });
 
@@ -1503,13 +1515,6 @@
         // 钉住按钮事件
         document.getElementById('pin-button').onclick = () => {
             window.chrome.webview.postMessage(JSON.stringify({ type: 'togglePin' }));
-        };
-
-        // ESC键关闭窗口
-        document.onkeydown = (e) => {
-            if (e.key === 'Escape') {
-                window.chrome.webview.postMessage(JSON.stringify({ type: 'hideWindow' }));
-            }
         };
 
         // 防止默认拖放行为
