@@ -494,6 +494,7 @@
         let imageObserver = null;
         const activeImages = new Set();
         const imageUnloadTimers = new Map();
+        let appHidden = false;
 
         function showToast(message, type = 'info') {
             const container = document.getElementById('toast-container');
@@ -549,7 +550,10 @@
                 if (entry.isIntersecting) {
                     img.dataset.inView = '1';
                     clearUnloadTimer(img);
-                    loadImage(img);
+                    // 窗口隐藏期间（如文件变化导致重新渲染）只记录可见状态，显示时再加载
+                    if (!appHidden) {
+                        loadImage(img);
+                    }
                 } else {
                     img.dataset.inView = '0';
                     scheduleUnload(img);
@@ -636,6 +640,30 @@
                 disposeImage(img);
             });
         }
+
+        // 窗口隐藏后页面不再渲染，懒加载的定时卸载与数量上限都不会触发，已解码的图片会一直占着内存。
+        // 隐藏时主动释放（保留观察关系），显示时重新加载仍在视口内的图片
+        function setAppVisibility(visible) {
+            if (appHidden === !visible) return;
+            appHidden = !visible;
+
+            if (appHidden) {
+                for (const img of Array.from(activeImages)) {
+                    unloadImage(img);
+                }
+                // 长按预览的大图也一并释放
+                hidePreview();
+                document.getElementById('preview-image').src = PLACEHOLDER_SRC;
+            } else {
+                document.querySelectorAll('#content img[data-src]').forEach(img => {
+                    if (img.dataset.inView === '1') {
+                        loadImage(img);
+                    }
+                });
+            }
+        }
+
+        document.addEventListener('visibilitychange', () => setAppVisibility(!document.hidden));
 
         function saveState() {
             // 只在非搜索状态下保存展开状态
@@ -1697,6 +1725,8 @@
                 showToast(message.text, message.toastType);
             } else if (message.type === 'showFolderContextMenu') {
                 showFolderContextMenu(message);
+            } else if (message.type === 'appVisibility') {
+                setAppVisibility(message.visible);
             }
         }
 

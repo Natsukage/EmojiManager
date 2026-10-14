@@ -598,7 +598,7 @@ namespace EmojiManager
 
         private async Task LoadEmojiData(CancellationToken cancellationToken = default)
         {
-            if (WebView?.CoreWebView2 == null)
+            if (WebView?.CoreWebView2 == null || DeferWhileSuspended())
             {
                 return;
             }
@@ -1577,6 +1577,7 @@ namespace EmojiManager
             Activate();
             WebView.Focus();
             _isVisible = true;
+            OnWindowShownForMemory();
         }
 
         private void HideWindow()
@@ -1585,6 +1586,7 @@ namespace EmojiManager
             _keepVisibleAfterDrop = false;
             Hide();
             _isVisible = false;
+            OnWindowHiddenForMemory();
         }
 
         private void OpenSettingsWindow()
