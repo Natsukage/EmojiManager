@@ -1,0 +1,16 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>EmojiManager · 笑脸贴纸收藏夹</title>
+  <!-- Folder tab and the shadowed inside of the pocket. -->
+  <path fill="#174D55" d="M14 75q0-21 21-21h46q8 0 14 7l12 13h111q23 0 23 23v112q0 23-23 23H39q-25 0-25-25Z"/>
+  <!-- A warm paper sticker, tilted as if picked from the folder. -->
+  <g transform="rotate(9 155 99)">
+    <rect x="79" y="24" width="145" height="150" rx="31" fill="#B66A2B"/>
+    <rect x="79" y="19" width="145" height="150" rx="31" fill="#FFCB68"/>
+    <rect x="109" y="54" width="15" height="22" rx="7.5" fill="#49342C"/>
+    <rect x="168" y="54" width="15" height="22" rx="7.5" fill="#49342C"/>
+    <path d="M123 88q22 27 46-1" fill="none" stroke="#49342C" stroke-width="12" stroke-linecap="round"/>
+  </g>
+  <!-- The sloped lip leaves the face visible even at tray size. -->
+  <path fill="#11686D" d="M12 109q-1-15 14-15h43q9 0 16 8l18 19q5 6 15 6h112q17 0 15 17l-8 65q-3 25-28 25H44q-24 0-26-24Z"/>
+  <path fill="#32BEB2" d="M11 104q-1-15 14-15h43q9 0 16 8l18 19q5 6 15 6h112q17 0 15 17l-8 65q-3 24-28 24H43q-24 0-26-24Z"/>
+</svg>
