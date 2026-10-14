@@ -392,7 +392,9 @@ namespace EmojiManager
 
         private async Task InitializeWebView()
         {
-            await WebView.EnsureCoreWebView2Async();
+            var environment = await CreateWebViewEnvironmentAsync();
+            // 环境创建失败时传 null,回退到默认初始化,保证程序可用
+            await WebView.EnsureCoreWebView2Async(environment);
 
             // 设置WebView2选项
             WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
@@ -401,6 +403,9 @@ namespace EmojiManager
 
             WebView.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = true;
             WebView.CoreWebView2.Settings.IsScriptEnabled = true;
+
+            // 页面不需要麦克风、摄像头等任何设备权限,统一拒绝,防止运行时意外激活音频设备
+            WebView.CoreWebView2.PermissionRequested += OnPermissionRequested;
 
             // 设置虚拟主机映射以访问本地文件
             await SetupVirtualHostMapping();
@@ -421,6 +426,55 @@ namespace EmojiManager
                     _ = UpdatePinnedState();
                 }
             };
+        }
+
+        /// <summary>
+        /// 创建 WebView2 运行环境：用户数据目录放在 %LOCALAPPDATA%，并关闭音频相关功能。
+        /// 全部失败时返回 null，由调用方回退到默认初始化
+        /// </summary>
+        private static async Task<CoreWebView2Environment?> CreateWebViewEnvironmentAsync()
+        {
+            // 阻止 WebView2(Chromium)在启动时初始化音频服务、注册系统媒体控件(SMTC)或
+            // 触碰音频采集设备。本应用只展示本地图片,不需要任何音频能力;
+            // 否则部分蓝牙驱动会因免提(HFP)端点被激活而让耳机切换到通话模式(降噪被关闭)
+            var environmentOptions = new CoreWebView2EnvironmentOptions
+            {
+                AdditionalBrowserArguments =
+                    "--disable-features=AudioServiceLaunchOnStartup,HardwareMediaKeyHandling,MediaSessionService " +
+                    "--use-fake-device-for-media-stream " +
+                    "--autoplay-policy=user-gesture-required"
+            };
+
+            // 默认的用户数据目录在 exe 旁（<exe>.WebView2），程序放在无写权限的目录（如 Program Files）时会初始化失败
+            try
+            {
+                var userDataFolder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EmojiManager", "WebView2");
+                Directory.CreateDirectory(userDataFolder);
+                return await CoreWebView2Environment.CreateAsync(null, userDataFolder, environmentOptions);
+            }
+            catch
+            {
+                // 用户数据目录不可用时退回默认目录，但保留音频相关参数
+            }
+
+            try
+            {
+                return await CoreWebView2Environment.CreateAsync(null, null, environmentOptions);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 拒绝页面的所有设备权限请求（麦克风、摄像头等），本应用不需要它们
+        /// </summary>
+        private void OnPermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+        {
+            e.State = CoreWebView2PermissionState.Deny;
+            e.Handled = true;
         }
 
         /// <summary>
