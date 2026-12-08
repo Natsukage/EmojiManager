@@ -1329,7 +1329,7 @@
             // 点击复制
             item.onclick = (e) => {
                 e.stopPropagation();
-                if (!isMouseDown) {
+                if (e.button === 0 && !isMouseDown) {
                     window.chrome.webview.postMessage(JSON.stringify({
                         type: 'copyImage',
                         path: imagePath
@@ -1358,8 +1358,13 @@
 
             // 鼠标按下开始预览
             item.onmousedown = (e) => {
+                if (e.button !== 0 && e.button !== 1) return;
                 e.preventDefault();
                 isMouseDown = true;
+                if (e.button === 1) {
+                    showPreview(imagePath);
+                    return;
+                }
                 longPressTimer = setTimeout(() => {
                     if (isMouseDown) {
                         showPreview(imagePath);
