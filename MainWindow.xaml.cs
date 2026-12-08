@@ -56,15 +56,10 @@ namespace EmojiManager
         [LibraryImport("user32.dll")]
         private static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
-        [LibraryImport("user32.dll")]
-        private static partial void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-        private const byte VkControl = 0x11;
-        private const byte VkV = 0x56;
-        private const uint KeyeventfKeyup = 0x0002;
+        private const ushort VkControl = 0x11;
+        private const ushort VkV = 0x56;
 
         private IntPtr _lastActiveWindow = IntPtr.Zero;
-        private bool _shouldPasteAfterDeactivate;
         private IntPtr _previousForegroundWindow = IntPtr.Zero;
 
         public MainWindow()
@@ -120,8 +115,8 @@ namespace EmojiManager
             _isPinned = _settings.IsPinned;
             Topmost = _isPinned;
 
-            // 窗口初始显示，让用户知道程序已启动
-            _isVisible = true;
+            // 窗口初始显示，让用户知道程序已启动；--hidden 启动时只驻留托盘
+            _isVisible = !App.StartHidden;
         }
 
         private void EnsureWindowInBounds()
@@ -170,21 +165,10 @@ namespace EmojiManager
             {
                 _taskbarIcon = new TaskbarIcon();
 
-                // 设置托盘图标路径
+                // 托盘图标优先级：exe 旁的 icon.ico → exe 内嵌图标（单文件发布或只拷贝了 exe 时）→ 生成的默认图标
                 var iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "icon.ico");
-                if (File.Exists(iconPath))
-                {
-                    var bitmapImage = new System.Windows.Media.Imaging.BitmapImage();
-                    bitmapImage.BeginInit();
-                    bitmapImage.UriSource = new Uri(iconPath, UriKind.Absolute);
-                    bitmapImage.EndInit();
-                    _taskbarIcon.IconSource = bitmapImage;
-                }
-                else
-                {
-                    // 如果图标文件不存在，创建一个简单的默认图标
-                    _taskbarIcon.IconSource = CreateDefaultIcon;
-                }
+                var iconSource = File.Exists(iconPath) ? LoadBitmapFromFile(iconPath) : LoadEmbeddedApplicationIcon();
+                _taskbarIcon.IconSource = iconSource ?? CreateDefaultIcon;
 
                 _taskbarIcon.ToolTipText = "表情管理器";
 
@@ -197,8 +181,6 @@ namespace EmojiManager
                     }
                     else
                     {
-                        // 使用之前记录的前台窗口，而不是当前的（可能已经不是QQNT了）
-                        _lastActiveWindow = _previousForegroundWindow;
                         ShowWindowFromTray();
                     }
                 };
@@ -223,6 +205,55 @@ namespace EmojiManager
                 // 如果托盘图标初始化失败，记录错误但继续运行
                 MessageBox.Show($"托盘图标初始化失败: {ex.Message}", "警告",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        private static System.Windows.Media.ImageSource? LoadBitmapFromFile(string path)
+        {
+            try
+            {
+                var bitmapImage = new System.Windows.Media.Imaging.BitmapImage();
+                bitmapImage.BeginInit();
+                bitmapImage.UriSource = new Uri(path, UriKind.Absolute);
+                // 立即读入内存，避免一直占用图标文件
+                bitmapImage.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bitmapImage.EndInit();
+                bitmapImage.Freeze();
+                return bitmapImage;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 读取 exe 内嵌的应用图标（来自项目文件中的 ApplicationIcon）
+        /// </summary>
+        private static System.Windows.Media.ImageSource? LoadEmbeddedApplicationIcon()
+        {
+            try
+            {
+                var exePath = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exePath))
+                {
+                    return null;
+                }
+
+                using var icon = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
+                if (icon == null)
+                {
+                    return null;
+                }
+
+                var source = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+                    icon.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                source.Freeze();
+                return source;
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -263,8 +294,10 @@ namespace EmojiManager
                 if (_isVisible)
                     return;
                 var currentForeground = GetForegroundWindow();
-                // 避免记录自己的窗口句柄
-                if (currentForeground != new WindowInteropHelper(this).Handle)
+                // 不记录自己的窗口、任务栏/桌面以及不可见的窗口：
+                // 点击托盘或任务栏唤起时焦点会短暂落到任务栏上，记录它会导致粘贴目标错误
+                if (currentForeground != new WindowInteropHelper(this).Handle &&
+                    IsUsableTargetWindow(currentForeground))
                 {
                     _previousForegroundWindow = currentForeground;
                 }
@@ -275,6 +308,13 @@ namespace EmojiManager
 
         private void OnFileSystemChanged(object sender, FileSystemEventArgs e)
         {
+            // 忽略目录内的变化不影响显示；重命名时新旧路径都在忽略目录内才跳过（可能是移出了忽略目录）
+            if (IsInIgnoredDirectory(e.FullPath) &&
+                (e is not RenamedEventArgs renamed || IsInIgnoredDirectory(renamed.OldFullPath)))
+            {
+                return;
+            }
+
             // 检查是否应该处理此文件变化
             var shouldProcess = false;
             var extension = Path.GetExtension(e.FullPath).ToLower();
@@ -308,6 +348,32 @@ namespace EmojiManager
             }
         }
 
+        /// <summary>
+        /// 路径是否位于（或本身就是）表情包目录下的某个忽略目录
+        /// </summary>
+        private bool IsInIgnoredDirectory(string fullPath)
+        {
+            var ignoredDirectories = _settings.IgnoredDirectories;
+            if (ignoredDirectories.Count == 0)
+            {
+                return false;
+            }
+
+            var relativePath = Path.GetRelativePath(_settings.EmojiBasePath, fullPath);
+            return relativePath
+                .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
+                .Any(segment => ignoredDirectories.Contains(segment, StringComparer.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// 目录名是否在忽略列表中
+        /// </summary>
+        private static bool IsIgnoredDirectory(string directoryPath, IReadOnlyCollection<string> ignoredDirectories)
+        {
+            return ignoredDirectories.Count > 0 &&
+                   ignoredDirectories.Contains(Path.GetFileName(directoryPath), StringComparer.OrdinalIgnoreCase);
+        }
+
         private void QueueEmojiReload()
         {
             CancellationTokenSource cts;
@@ -338,14 +404,18 @@ namespace EmojiManager
             });
         }
 
-        private async void Window_Loaded(object sender, RoutedEventArgs e)
+        private void Window_SourceInitialized(object? sender, EventArgs e)
         {
-            // 注册热键
+            // 窗口句柄创建后立即注册热键。隐藏启动时窗口不会 Show，也不会触发 Loaded，
+            // 由 App 调用 EnsureHandle 创建句柄，热键照样可用
             _source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)!;
             _source.AddHook(HwndHook);
             RegisterHotkey();
+        }
 
-            // 初始化WebView2
+        private async void Window_Loaded(object sender, RoutedEventArgs e)
+        {
+            // 初始化WebView2（隐藏启动时推迟到第一次显示窗口）
             await InitializeWebView();
         }
 
@@ -392,7 +462,9 @@ namespace EmojiManager
 
         private async Task InitializeWebView()
         {
-            await WebView.EnsureCoreWebView2Async();
+            var environment = await CreateWebViewEnvironmentAsync();
+            // 环境创建失败时传 null,回退到默认初始化,保证程序可用
+            await WebView.EnsureCoreWebView2Async(environment);
 
             // 设置WebView2选项
             WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
@@ -401,6 +473,20 @@ namespace EmojiManager
 
             WebView.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = true;
             WebView.CoreWebView2.Settings.IsScriptEnabled = true;
+
+            // 页面不需要麦克风、摄像头等任何设备权限,统一拒绝,防止运行时意外激活音频设备
+            WebView.CoreWebView2.PermissionRequested += OnPermissionRequested;
+
+            // 文件落在页面没有接管的位置时，WebView2 默认会新开窗口（或在当前页导航）显示该文件，
+            // 页面本身不需要任何新窗口和外部导航，统一拦截
+            WebView.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true;
+            WebView.CoreWebView2.NavigationStarting += (_, e) =>
+            {
+                if (e.Uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                {
+                    e.Cancel = true;
+                }
+            };
 
             // 设置虚拟主机映射以访问本地文件
             await SetupVirtualHostMapping();
@@ -421,6 +507,55 @@ namespace EmojiManager
                     _ = UpdatePinnedState();
                 }
             };
+        }
+
+        /// <summary>
+        /// 创建 WebView2 运行环境：用户数据目录放在 %LOCALAPPDATA%，并关闭音频相关功能。
+        /// 全部失败时返回 null，由调用方回退到默认初始化
+        /// </summary>
+        private static async Task<CoreWebView2Environment?> CreateWebViewEnvironmentAsync()
+        {
+            // 阻止 WebView2(Chromium)在启动时初始化音频服务、注册系统媒体控件(SMTC)或
+            // 触碰音频采集设备。本应用只展示本地图片,不需要任何音频能力;
+            // 否则部分蓝牙驱动会因免提(HFP)端点被激活而让耳机切换到通话模式(降噪被关闭)
+            var environmentOptions = new CoreWebView2EnvironmentOptions
+            {
+                AdditionalBrowserArguments =
+                    "--disable-features=AudioServiceLaunchOnStartup,HardwareMediaKeyHandling,MediaSessionService " +
+                    "--use-fake-device-for-media-stream " +
+                    "--autoplay-policy=user-gesture-required"
+            };
+
+            // 默认的用户数据目录在 exe 旁（<exe>.WebView2），程序放在无写权限的目录（如 Program Files）时会初始化失败
+            try
+            {
+                var userDataFolder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EmojiManager", "WebView2");
+                Directory.CreateDirectory(userDataFolder);
+                return await CoreWebView2Environment.CreateAsync(null, userDataFolder, environmentOptions);
+            }
+            catch
+            {
+                // 用户数据目录不可用时退回默认目录，但保留音频相关参数
+            }
+
+            try
+            {
+                return await CoreWebView2Environment.CreateAsync(null, null, environmentOptions);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 拒绝页面的所有设备权限请求（麦克风、摄像头等），本应用不需要它们
+        /// </summary>
+        private void OnPermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+        {
+            e.State = CoreWebView2PermissionState.Deny;
+            e.Handled = true;
         }
 
         /// <summary>
@@ -503,7 +638,7 @@ namespace EmojiManager
 
         private async Task LoadEmojiData(CancellationToken cancellationToken = default)
         {
-            if (WebView?.CoreWebView2 == null)
+            if (WebView?.CoreWebView2 == null || DeferWhileSuspended())
             {
                 return;
             }
@@ -521,12 +656,13 @@ namespace EmojiManager
                 var baseThumbnailSize = _settings.BaseThumbnailSize;
                 var enableCtrlScrollResize = _settings.EnableCtrlScrollResize;
                 var recentEmojiScale = _settings.RecentEmojiScale;
+                var ignoredDirectories = _settings.IgnoredDirectories.ToList();
 
                 var dataObject = await Task.Run(() =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    var emojiData = ScanEmojiDirectory(basePath, cancellationToken);
+                    var emojiData = ScanEmojiDirectory(basePath, ignoredDirectories, cancellationToken);
 
                     // 构建最近表情文件夹
                     var recentFolder = new EmojiFolder
@@ -592,7 +728,7 @@ namespace EmojiManager
             }
         }
 
-        private List<EmojiFolder> ScanEmojiDirectory(string path, CancellationToken cancellationToken)
+        private List<EmojiFolder> ScanEmojiDirectory(string path, IReadOnlyCollection<string> ignoredDirectories, CancellationToken cancellationToken)
         {
             var result = new List<EmojiFolder>();
 
@@ -605,12 +741,15 @@ namespace EmojiManager
                 foreach (var dir in directories)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (IsIgnoredDirectory(dir, ignoredDirectories))
+                        continue;
+
                     var folder = new EmojiFolder
                     {
                         Name = Path.GetFileName(dir),
                         Path = dir,
                         Images = GetImages(dir, cancellationToken),
-                        Children = ScanEmojiDirectory(dir, cancellationToken)
+                        Children = ScanEmojiDirectory(dir, ignoredDirectories, cancellationToken)
                     };
 
                     if (folder.Images.Count > 0 || folder.Children.Count > 0)
@@ -721,9 +860,11 @@ namespace EmojiManager
         /// 修正指定目录下所有图片文件的扩展名
         /// </summary>
         /// <param name="rootPath">要处理的根目录路径</param>
+        /// <param name="ignoredDirectories">跳过的目录名</param>
         /// <param name="progress">进度回调</param>
         /// <returns>修正结果统计</returns>
-        public static async Task<(int corrected, int skipped, int errors)> CorrectImageExtensions(string rootPath, IProgress<ImageCorrectionProgress>? progress = null)
+        public static async Task<(int corrected, int skipped, int errors)> CorrectImageExtensions(
+            string rootPath, IReadOnlyCollection<string> ignoredDirectories, IProgress<ImageCorrectionProgress>? progress = null)
         {
             var correctedCount = 0;
             var skippedCount = 0;
@@ -735,9 +876,9 @@ namespace EmojiManager
             {
                 await Task.Run(() =>
                 {
-                    totalFiles = CountFilesSafe(rootPath);
+                    totalFiles = CountFilesSafe(rootPath, ignoredDirectories);
                     progress?.Report(new ImageCorrectionProgress(0, totalFiles));
-                    ProcessDirectory(rootPath, ref correctedCount, ref skippedCount, ref errorCount, ref processedCount, totalFiles, progress);
+                    ProcessDirectory(rootPath, ignoredDirectories, ref correctedCount, ref skippedCount, ref errorCount, ref processedCount, totalFiles, progress);
                     progress?.Report(new ImageCorrectionProgress(processedCount, totalFiles));
                 });
             }
@@ -748,11 +889,14 @@ namespace EmojiManager
 
             return (correctedCount, skippedCount, errorCount);
 
-            static int CountFilesSafe(string directory)
+            static int CountFilesSafe(string directory, IReadOnlyCollection<string> ignored)
             {
                 try
                 {
-                    return Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count();
+                    return Directory.EnumerateFiles(directory).Count() +
+                           Directory.EnumerateDirectories(directory)
+                               .Where(subdirectory => !IsIgnoredDirectory(subdirectory, ignored))
+                               .Sum(subdirectory => CountFilesSafe(subdirectory, ignored));
                 }
                 catch
                 {
@@ -762,6 +906,7 @@ namespace EmojiManager
 
             static void ProcessDirectory(
                 string directory,
+                IReadOnlyCollection<string> ignored,
                 ref int corrected,
                 ref int skipped,
                 ref int errors,
@@ -825,7 +970,10 @@ namespace EmojiManager
                     var subdirectories = Directory.GetDirectories(directory);
                     foreach (var subdirectory in subdirectories)
                     {
-                        ProcessDirectory(subdirectory, ref corrected, ref skipped, ref errors, ref processed, total, progress);
+                        if (IsIgnoredDirectory(subdirectory, ignored))
+                            continue;
+
+                        ProcessDirectory(subdirectory, ignored, ref corrected, ref skipped, ref errors, ref processed, total, progress);
                     }
                 }
                 catch
@@ -931,24 +1079,21 @@ namespace EmojiManager
                 {
                     case "copyImage":
                         await CopyImageToClipboard(data.Path);
-                        
+                        _copyGeneration++;
+
                         // 记录到最近使用表情
                         _settings.AddRecentEmoji(data.Path);
 
                         // 只更新最近表情分组，避免全量刷新
                         await UpdateRecentEmojisOnly();
 
-                        _shouldPasteAfterDeactivate = true; // 设置粘贴标志
                         if (!_isPinned)
                         {
                             HideWindow();
                         }
-                        else
-                        {
-                            // 即使钉住也要还原焦点并粘贴
-                            RestoreFocusAndPaste();
-                            _shouldPasteAfterDeactivate = false; // 立即重置标志
-                        }
+
+                        // 钉住时不隐藏窗口，但同样要还原焦点并粘贴
+                        RestoreFocusAndPaste();
                         break;
 
                     case "hideWindow":
@@ -961,6 +1106,14 @@ namespace EmojiManager
 
                     case "dropFiles":
                         await HandleDropFiles(data.Files, data.TargetPath);
+                        break;
+
+                    case "prepareFolderContextMenu":
+                        await ShowFolderContextMenu(data.TargetPath, data.X, data.Y, data.RequestId);
+                        break;
+
+                    case "pasteClipboardImage":
+                        await PasteClipboardImageToFolder(data.TargetPath);
                         break;
 
                     case "openLocation":
@@ -992,8 +1145,22 @@ namespace EmojiManager
                 _ => "info"
             };
 
-            await WebView.CoreWebView2.ExecuteScriptAsync(
-                $"handleMessage({{type: 'showToast', text: '{message.Replace("'", "\\'")}', toastType: '{toastTypeStr}'}})");
+            await PostToPage(new { type = "showToast", text = message, toastType = toastTypeStr });
+        }
+
+        /// <summary>
+        /// 向页面的 handleMessage 发送消息。消息经 JSON 序列化后再拼进脚本，
+        /// 文本中的引号、换行、反斜杠都不会破坏脚本语法
+        /// </summary>
+        private async Task PostToPage(object message)
+        {
+            if (WebView?.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            var json = JsonSerializer.Serialize(message, JsonOptions);
+            await WebView.CoreWebView2.ExecuteScriptAsync($"handleMessage({json})");
         }
 
         private async Task UpdateRecentEmojisOnly()
@@ -1022,11 +1189,7 @@ namespace EmojiManager
             if (files == null || files.Count == 0)
                 return;
 
-            var successCount = 0;
-            var skippedCount = 0;
-            var renamedCount = 0;
-            var formatCorrectedCount = 0;
-            var invalidFileCount = 0;
+            var counters = new SaveCounters();
 
             try
             {
@@ -1037,73 +1200,15 @@ namespace EmojiManager
 
                     // 将Base64内容解码为字节数组
                     var bytes = Convert.FromBase64String(fileData.Content);
-
-                    // 检测文件的实际图像格式
-                    var actualFormat = ImageFormatDetector.DetectImageFormat(bytes);
-                    if (actualFormat == null)
-                    {
-                        // 不是有效的图像文件，跳过
-                        invalidFileCount++;
-                        continue;
-                    }
-
-                    // 获取原始文件名（不含扩展名）
-                    var originalNameWithoutExt = Path.GetFileNameWithoutExtension(fileData.Name);
-                    var originalExt = Path.GetExtension(fileData.Name).TrimStart('.').ToLower();
-
-                    // 确定最终的文件名（使用正确的扩展名）
-                    var finalFileName = $"{originalNameWithoutExt}.{actualFormat}";
-                    var destPath = Path.Combine(targetPath, finalFileName);
-
-                    // 记录是否进行了格式修正
-                    var isFormatCorrected = !string.IsNullOrEmpty(originalExt) &&
-                                          originalExt != actualFormat &&
-                                          originalExt != "null"; // QQNT可能生成.null文件
-
-                    // 检查文件是否已存在（使用正确的扩展名）
-                    if (File.Exists(destPath))
-                    {
-                        // 如果是MD5文件名且文件已存在，跳过
-                        if (IsMd5FileName(originalNameWithoutExt))
-                        {
-                            skippedCount++;
-                            continue;
-                        }
-
-                        // 非MD5文件名，添加数字后缀
-                        var counter = 1;
-                        while (File.Exists(destPath))
-                        {
-                            destPath = Path.Combine(targetPath, $"{originalNameWithoutExt}_{counter}.{actualFormat}");
-                            counter++;
-                        }
-                        renamedCount++;
-                    }
-
-                    // 写入文件
-                    await File.WriteAllBytesAsync(destPath, bytes);
-                    successCount++;
-
-                    if (isFormatCorrected)
-                        formatCorrectedCount++;
+                    counters.Apply(await SaveImageToFolder(targetPath, fileData.Name, bytes));
                 }
 
-                // 构建提示信息
-                var messages = new List<string>();
-                if (successCount > 0) messages.Add($"{successCount} 个文件");
-                if (formatCorrectedCount > 0) messages.Add($"{formatCorrectedCount} 个格式修正");
-                if (skippedCount > 0) messages.Add($"{skippedCount} 个重复");
-                if (renamedCount > 0) messages.Add($"{renamedCount} 个重命名");
-                if (invalidFileCount > 0) messages.Add($"{invalidFileCount} 个无效");
+                await ShowToast(counters.BuildToastMessage(), counters.HasSuccess ? ToastType.Success : ToastType.Info);
 
-                var message = messages.Count > 0
-                    ? $"添加完成：{string.Join("，", messages)}"
-                    : "没有添加任何文件";
-
-                await ShowToast(message, successCount > 0 ? ToastType.Success : ToastType.Info);
-
-                if (successCount > 0)
+                if (counters.HasSuccess)
                 {
+                    // 用户可能还要接着拖几张进来，本次显示期间不再因指针离开而自动隐藏
+                    _keepVisibleAfterDrop = true;
                     QueueEmojiReload();
                 }
             }
@@ -1113,10 +1218,225 @@ namespace EmojiManager
             }
         }
 
+        /// <summary>
+        /// 把剪贴板中的图片粘贴到文件夹：优先取复制的图片文件（保留原文件名），
+        /// 没有文件时取位图数据并编码为 PNG
+        /// </summary>
+        private async Task PasteClipboardImageToFolder(string targetPath)
+        {
+            if (string.IsNullOrWhiteSpace(targetPath) || !Directory.Exists(targetPath))
+            {
+                await ShowToast("目标目录不存在", ToastType.Error);
+                return;
+            }
+
+            var counters = new SaveCounters();
+
+            try
+            {
+                var handledClipboardContent = false;
+
+                if (Clipboard.ContainsFileDropList())
+                {
+                    foreach (var filePath in Clipboard.GetFileDropList().Cast<string>())
+                    {
+                        // 先按扩展名粗筛，避免把大体积的非图片文件整个读进内存
+                        if (!File.Exists(filePath) || !IsLikelyImageFile(filePath))
+                            continue;
+
+                        var bytes = await File.ReadAllBytesAsync(filePath);
+                        counters.Apply(await SaveImageToFolder(targetPath, Path.GetFileName(filePath), bytes));
+                        handledClipboardContent = true;
+                    }
+                }
+
+                if (!handledClipboardContent && Clipboard.ContainsImage())
+                {
+                    var bitmapSource = Clipboard.GetImage();
+                    if (bitmapSource != null)
+                    {
+                        var pngBytes = EncodeBitmapSourceToPng(bitmapSource);
+                        counters.Apply(await SaveImageToFolder(targetPath, $"{CreateAutoImageName()}.png", pngBytes));
+                        handledClipboardContent = true;
+                    }
+                }
+
+                if (!handledClipboardContent)
+                {
+                    await ShowToast("剪贴板中没有可添加的图片", ToastType.Info);
+                    return;
+                }
+
+                await ShowToast(counters.BuildToastMessage(), counters.HasSuccess ? ToastType.Success : ToastType.Info);
+
+                if (counters.HasSuccess)
+                {
+                    QueueEmojiReload();
+                }
+            }
+            catch (Exception ex)
+            {
+                await ShowToast($"粘贴失败: {ex.Message}", ToastType.Error);
+            }
+        }
+
+        /// <summary>
+        /// 检查剪贴板后让页面弹出文件夹右键菜单（剪贴板里有图片时才显示「粘贴图片」）
+        /// </summary>
+        private async Task ShowFolderContextMenu(string targetPath, double x, double y, int requestId)
+        {
+            var canPasteImage = false;
+            if (!string.IsNullOrWhiteSpace(targetPath) && Directory.Exists(targetPath))
+            {
+                try
+                {
+                    canPasteImage = HasClipboardImageContent();
+                }
+                catch (Exception ex)
+                {
+                    // 剪贴板被其他程序占用时提示，但不阻止菜单弹出
+                    await ShowToast($"无法读取剪贴板: {ex.Message}", ToastType.Error);
+                }
+            }
+
+            await PostToPage(new { type = "showFolderContextMenu", x, y, canPasteImage, requestId });
+        }
+
+        // QQNT 复制出的图片可能带 .null 扩展名
+        private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".ico", ".null"
+        };
+
+        private static bool IsLikelyImageFile(string filePath) => ImageExtensions.Contains(Path.GetExtension(filePath));
+
+        private static bool HasClipboardImageContent()
+        {
+            if (Clipboard.ContainsFileDropList() &&
+                Clipboard.GetFileDropList().Cast<string>().Any(path => File.Exists(path) && IsLikelyImageFile(path)))
+            {
+                return true;
+            }
+
+            return Clipboard.ContainsImage();
+        }
+
+        private static byte[] EncodeBitmapSourceToPng(System.Windows.Media.Imaging.BitmapSource bitmapSource)
+        {
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmapSource));
+
+            using var stream = new MemoryStream();
+            encoder.Save(stream);
+            return stream.ToArray();
+        }
+
+        /// <summary>
+        /// 把一张图片保存到目标文件夹：按实际格式修正扩展名，
+        /// 同名时 MD5 文件名视为重复跳过，其他文件名追加数字后缀
+        /// </summary>
+        private static async Task<SaveOutcome> SaveImageToFolder(string targetPath, string originalName, byte[] bytes)
+        {
+            // 检测文件的实际图像格式
+            var actualFormat = ImageFormatDetector.DetectImageFormat(bytes);
+            if (actualFormat == null)
+            {
+                // 不是有效的图像文件，跳过
+                return new SaveOutcome(Invalid: true);
+            }
+
+            // 获取原始文件名（不含扩展名）；去掉可能带入的目录部分，没有文件名时自动命名
+            var safeFileName = Path.GetFileName(originalName);
+            var originalNameWithoutExt = Path.GetFileNameWithoutExtension(safeFileName);
+            if (string.IsNullOrWhiteSpace(originalNameWithoutExt))
+            {
+                originalNameWithoutExt = CreateAutoImageName();
+            }
+            var originalExt = Path.GetExtension(safeFileName).TrimStart('.').ToLower();
+
+            // 确定最终的文件名（使用正确的扩展名）
+            var destPath = Path.Combine(targetPath, $"{originalNameWithoutExt}.{actualFormat}");
+
+            // 记录是否进行了格式修正
+            var isFormatCorrected = !string.IsNullOrEmpty(originalExt) &&
+                                    originalExt != actualFormat &&
+                                    originalExt != "null"; // QQNT可能生成.null文件
+            var renamed = false;
+
+            // 检查文件是否已存在（使用正确的扩展名）
+            if (File.Exists(destPath))
+            {
+                // 如果是MD5文件名且文件已存在，跳过
+                if (IsMd5FileName(originalNameWithoutExt))
+                {
+                    return new SaveOutcome(Skipped: true);
+                }
+
+                // 非MD5文件名，添加数字后缀
+                var counter = 1;
+                while (File.Exists(destPath))
+                {
+                    destPath = Path.Combine(targetPath, $"{originalNameWithoutExt}_{counter}.{actualFormat}");
+                    counter++;
+                }
+                renamed = true;
+            }
+
+            // 写入文件
+            await File.WriteAllBytesAsync(destPath, bytes);
+            return new SaveOutcome(Success: true, Renamed: renamed, FormatCorrected: isFormatCorrected);
+        }
+
+        /// <summary>
+        /// 没有来源文件名时使用的自动文件名（不含扩展名）
+        /// </summary>
+        private static string CreateAutoImageName() => $"image_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
+
+        private record SaveOutcome(
+            bool Success = false, bool Skipped = false, bool Renamed = false, bool FormatCorrected = false, bool Invalid = false);
+
+        /// <summary>
+        /// 汇总多张图片的保存结果并生成提示信息
+        /// </summary>
+        private sealed class SaveCounters
+        {
+            private int _success;
+            private int _skipped;
+            private int _renamed;
+            private int _formatCorrected;
+            private int _invalid;
+
+            public bool HasSuccess => _success > 0;
+
+            public void Apply(SaveOutcome outcome)
+            {
+                if (outcome.Success) _success++;
+                if (outcome.Skipped) _skipped++;
+                if (outcome.Renamed) _renamed++;
+                if (outcome.FormatCorrected) _formatCorrected++;
+                if (outcome.Invalid) _invalid++;
+            }
+
+            public string BuildToastMessage()
+            {
+                var messages = new List<string>();
+                if (_success > 0) messages.Add($"{_success} 个文件");
+                if (_formatCorrected > 0) messages.Add($"{_formatCorrected} 个格式修正");
+                if (_skipped > 0) messages.Add($"{_skipped} 个重复");
+                if (_renamed > 0) messages.Add($"{_renamed} 个重命名");
+                if (_invalid > 0) messages.Add($"{_invalid} 个无效");
+
+                return messages.Count > 0
+                    ? $"添加完成：{string.Join("，", messages)}"
+                    : "没有添加任何文件";
+            }
+        }
+
         private void TogglePin()
         {
             _isPinned = !_isPinned;
             _settings.IsPinned = _isPinned;
+            _temporaryTopmost = false; // 用户明确切换了钉住状态，拖拽时的临时置顶让位
             Topmost = _isPinned; // 根据钉住状态设置窗口置顶
             _ = UpdatePinnedState();
         }
@@ -1169,43 +1489,21 @@ namespace EmojiManager
             }
         }
 
-        private void RestoreFocusAndPaste()
-        {
-            if (_lastActiveWindow != IntPtr.Zero)
-            {
-                // 还原焦点到之前的窗口
-                SetForegroundWindow(_lastActiveWindow);
-
-                // 检查是否是QQ窗口
-                if (IsQQWindow(_lastActiveWindow))
-                {
-                    // 延迟一下确保焦点切换完成
-                    Task.Delay(100).ContinueWith(_ =>
-                    {
-                        Dispatcher.Invoke(() =>
-                        {
-                            // 发送 Ctrl+V
-                            keybd_event(VkControl, 0, 0, UIntPtr.Zero);
-                            keybd_event(VkV, 0, 0, UIntPtr.Zero);
-                            keybd_event(VkV, 0, KeyeventfKeyup, UIntPtr.Zero);
-                            keybd_event(VkControl, 0, KeyeventfKeyup, UIntPtr.Zero);
-                        });
-                    });
-                }
-            }
-        }
-
         /// <summary>
         /// 在资源管理器中打开文件位置
         /// </summary>
         /// <param name="filePath">文件路径</param>
         private void OpenFileLocation(string filePath)
         {
+            // explorer 的 /select 只认反斜杠路径，交给它之前先归一化
+            filePath = LibraryPath.Normalize(filePath);
+
             try
             {
-                if (!File.Exists(filePath))
+                // 文件夹右键菜单也会走到这里，所以文件和文件夹都要接受
+                if (!Path.Exists(filePath))
                 {
-                    _ = ShowToast("文件不存在", ToastType.Error);
+                    _ = ShowToast("文件或文件夹不存在", ToastType.Error);
                     return;
                 }
 
@@ -1290,25 +1588,6 @@ namespace EmojiManager
             }
         }
 
-        private static bool IsQQWindow(IntPtr hWnd)
-        {
-            try
-            {
-                GetWindowThreadProcessId(hWnd, out var processId);
-                var process = Process.GetProcessById((int)processId);
-                var processName = process.ProcessName.ToLower();
-
-                // 检查各种QQ相关进程
-                return processName.Contains("qq") &&
-                       !processName.Contains("qqmusic") &&
-                       !processName.Contains("qqbrowser");
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private IntPtr HwndHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             const int wmHotkey = 0x0312;
@@ -1331,54 +1610,36 @@ namespace EmojiManager
 
         private void ShowWindow()
         {
-            _lastActiveWindow = GetForegroundWindow();
-            Show();
-            Activate();
-            WebView.Focus();
-            _isVisible = true;
+            RecordForegroundWindowOnShow();
+            ShowCore();
         }
 
         private void ShowWindowFromTray()
         {
-            // 从托盘显示窗口，不重新获取前台窗口（已在点击事件中获取）
+            // 点击托盘时前台是任务栏，所以使用隐藏期间定时记录的前台窗口
+            _lastActiveWindow = IsUsableTargetWindow(_previousForegroundWindow)
+                ? _previousForegroundWindow
+                : IntPtr.Zero;
+            RecordForegroundWindowOnShow();
+            ShowCore();
+        }
+
+        private void ShowCore()
+        {
             Show();
             Activate();
             WebView.Focus();
             _isVisible = true;
+            OnWindowShownForMemory();
         }
 
         private void HideWindow()
         {
+            RestoreTemporaryTopmost();
+            _keepVisibleAfterDrop = false;
             Hide();
             _isVisible = false;
-
-            // 如果是点击表情后隐藏窗口，执行粘贴操作
-            if (_shouldPasteAfterDeactivate)
-            {
-                RestoreFocusAndPaste();
-                _shouldPasteAfterDeactivate = false; // 重置标志
-            }
-        }
-
-        private void Window_Deactivated(object sender, EventArgs e)
-        {
-            SaveWindowState();
-
-            // 如果钉住了，不自动隐藏
-            if (_isPinned)
-                return;
-
-            // 延迟一下再隐藏，避免点击时立即隐藏
-            Task.Delay(100).ContinueWith(_ =>
-            {
-                Dispatcher.Invoke(() =>
-                {
-                    if (_isVisible && !IsActive && !_isPinned)
-                    {
-                        HideWindow();
-                    }
-                });
-            });
+            OnWindowHiddenForMemory();
         }
 
         private void OpenSettingsWindow()
@@ -1975,6 +2236,9 @@ namespace EmojiManager
         public string Path { get; set; } = string.Empty;
         public List<FileData> Files { get; set; } = [];
         public string TargetPath { get; set; } = string.Empty;
+        public double X { get; set; }
+        public double Y { get; set; }
+        public int RequestId { get; set; }
     }
 
     public class FileData

@@ -108,6 +108,17 @@ namespace EmojiManager
         public double RecentEmojiScale { get; set; } = 1.0;
 
         /// <summary>
+        /// 自动粘贴的目标进程（进程名包含其中任一项即可，忽略大小写与 .exe 后缀）。
+        /// 为空时点击表情只复制不粘贴
+        /// </summary>
+        public List<string> PasteTargetProcesses { get; set; } = ["QQ"];
+
+        /// <summary>
+        /// 忽略的目录名（任意层级按目录名匹配，忽略大小写），这些目录不显示为表情分组
+        /// </summary>
+        public List<string> IgnoredDirectories { get; set; } = [];
+
+        /// <summary>
         /// 加载设置
         /// </summary>
         public static Settings Load()
@@ -117,8 +128,9 @@ namespace EmojiManager
                 if (File.Exists(SettingsPath))
                 {
                     var json = File.ReadAllText(SettingsPath);
-                    var settings = JsonSerializer.Deserialize<Settings>(json, JsonOptions);
-                    return settings ?? new Settings();
+                    var settings = JsonSerializer.Deserialize<Settings>(json, JsonOptions) ?? new Settings();
+                    settings.NormalizeLibraryPaths();
+                    return settings;
                 }
             }
             catch (Exception ex)
@@ -142,6 +154,7 @@ namespace EmojiManager
                     Directory.CreateDirectory(directory);
                 }
 
+                NormalizeLibraryPaths();
                 var json = JsonSerializer.Serialize(this, JsonOptions);
                 File.WriteAllText(SettingsPath, json);
             }
@@ -149,6 +162,32 @@ namespace EmojiManager
             {
                 MessageBox.Show($"保存设置失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+        }
+
+        /// <summary>
+        /// 归一化表情库根路径，以及包含库根的最近使用列表（去掉空项与归一化后重复的项）。
+        /// 在读写设置时调用，保证扫描结果与最近使用列表中的路径形态一致
+        /// </summary>
+        private void NormalizeLibraryPaths()
+        {
+            EmojiBasePath = LibraryPath.Normalize(EmojiBasePath);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var normalized = new List<string>(RecentEmojis.Count);
+            foreach (var path in RecentEmojis)
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    continue;
+                }
+
+                var normalizedPath = LibraryPath.Normalize(path);
+                if (seen.Add(normalizedPath))
+                {
+                    normalized.Add(normalizedPath);
+                }
+            }
+            RecentEmojis = normalized;
         }
 
         /// <summary>

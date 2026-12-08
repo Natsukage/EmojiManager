@@ -1,6 +1,8 @@
 ﻿using System;
+using System.Linq;
 using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
 
 namespace EmojiManager
 {
@@ -8,9 +10,18 @@ namespace EmojiManager
     {
         private Mutex? _singleInstanceMutex;
 
+        /// <summary>
+        /// 以 --hidden 参数启动：只驻留托盘、不弹出窗口（用于开机自启）
+        /// </summary>
+        public static bool StartHidden { get; private set; }
+
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+
+            StartHidden = e.Args.Any(arg =>
+                string.Equals(arg, "--hidden", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(arg, "-hidden", StringComparison.OrdinalIgnoreCase));
 
             // 检查是否已有实例在运行
             _singleInstanceMutex = new Mutex(true, "EmojiManager_SingleInstance", out var isNewInstance);
@@ -25,6 +36,19 @@ namespace EmojiManager
             // 设置未处理异常处理
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
             DispatcherUnhandledException += OnDispatcherUnhandledException;
+
+            var window = new MainWindow();
+            MainWindow = window;
+
+            if (StartHidden)
+            {
+                // 不显示窗口，但要创建窗口句柄以注册全局热键
+                new WindowInteropHelper(window).EnsureHandle();
+            }
+            else
+            {
+                window.Show();
+            }
         }
 
         protected override void OnExit(ExitEventArgs e)

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Forms;
@@ -59,7 +61,9 @@ namespace EmojiManager
             txtBaseThumbnailSize.Text = _settings.BaseThumbnailSize.ToString();
             chkEnableCtrlScrollResize.IsChecked = _settings.EnableCtrlScrollResize;
             chkEnableLegacyClipboard.IsChecked = _settings.EnableLegacyClipboardCompatibility;
-            
+            txtPasteTargetProcesses.Text = string.Join(Environment.NewLine, _settings.PasteTargetProcesses);
+            txtIgnoredDirectories.Text = string.Join(Environment.NewLine, _settings.IgnoredDirectories);
+
             UpdateHotkeyStatus("当前快捷键: " + _settings.HotkeyDisplayName, false);
         }
 
@@ -322,6 +326,17 @@ namespace EmojiManager
             return IntPtr.Zero;
         }
 
+        /// <summary>
+        /// 把多行文本框的内容拆成列表：按换行、逗号、分号（含全角）分隔，去空白、去空项、忽略大小写去重
+        /// </summary>
+        private static List<string> ParseListText(string text)
+        {
+            return text
+                .Split(['\r', '\n', ',', ';', '，', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         private void OK_Click(object sender, RoutedEventArgs e)
         {
             // 验证表情包路径
@@ -361,6 +376,8 @@ namespace EmojiManager
             _settings.BaseThumbnailSize = thumbnailSize;
             _settings.EnableCtrlScrollResize = chkEnableCtrlScrollResize.IsChecked == true;
             _settings.EnableLegacyClipboardCompatibility = chkEnableLegacyClipboard.IsChecked == true;
+            _settings.PasteTargetProcesses = ParseListText(txtPasteTargetProcesses.Text);
+            _settings.IgnoredDirectories = ParseListText(txtIgnoredDirectories.Text);
 
             // 如果限制数量减少了，需要裁剪现有的最近表情列表
             while (_settings.RecentEmojis.Count > _settings.RecentEmojisLimit)
@@ -466,7 +483,8 @@ namespace EmojiManager
                     }
                 });
 
-                var (corrected, skipped, errors) = await MainWindow.CorrectImageExtensions(txtEmojiPath.Text, progress);
+                var (corrected, skipped, errors) = await MainWindow.CorrectImageExtensions(
+                    txtEmojiPath.Text, ParseListText(txtIgnoredDirectories.Text), progress);
 
                 // 显示结果
                 var message = $"修正完成！\n修正：{corrected} 个文件\n跳过：{skipped} 个文件\n错误：{errors} 个文件";

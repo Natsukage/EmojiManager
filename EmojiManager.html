@@ -107,7 +107,8 @@
         #content {
             flex: 1;
             overflow-y: auto;
-            padding: 10px;
+            /* 顶部不留内边距，否则吸顶的文件夹标题上方会漏出一条滚动内容 */
+            padding: 0 10px 10px;
         }
 
         #status-bar {
@@ -144,6 +145,11 @@
             margin-bottom: 5px;
         }
 
+        #content > .folder:first-child {
+            margin-top: 10px;
+        }
+
+        /* 展开的文件夹滚动时标题吸顶；子文件夹标题按层级依次排在上级标题下方（--depth 由脚本设置） */
         .folder-header {
             display: flex;
             align-items: center;
@@ -152,23 +158,35 @@
             border-radius: 4px;
             cursor: pointer;
             transition: background 0.2s;
-            position: relative;
+            position: sticky;
+            top: calc(var(--depth, 0) * var(--folder-header-height, 30px));
+            z-index: calc(30 - var(--depth, 0));
         }
 
             .folder-header:hover {
                 background: #3c3c3c;
             }
 
-            .folder-header.drag-over {
-                background: #0078d4;
-                box-shadow: 0 0 0 2px rgba(0, 120, 212, 0.5);
+            /* 吸顶状态：用背景色向上填充 10px，盖住与上级标题之间的缝隙和圆角缺口，
+               避免下方滚动的内容从缝里漏出来。上级标题层级更高，会盖在这条填充之上。
+               只在吸顶时启用，否则会遮住上方网格的底部（例如拖入高亮的虚线） */
+            .folder-header.stuck {
+                box-shadow: 0 -10px 0 0 #1e1e1e;
             }
 
+            /* 与下方图片网格的拖入高亮保持一致；不用外扩的 box-shadow，避免高亮比标题大一圈 */
+            .folder-header.drag-over {
+                background: #0078d4;
+            }
+
+        /* 三角形的包围盒中心在 (8, 9)，绕该点旋转，折叠/展开两种状态的中心一致，
+           都与文字的视觉中线对齐（CJK 字形的视觉中心略低于行盒中心） */
         .folder-arrow {
             width: 16px;
             height: 16px;
             margin-right: 8px;
             transition: transform 0.2s;
+            transform-origin: 8px 9px;
         }
 
             .folder-arrow.expanded {
@@ -196,19 +214,24 @@
                 display: block;
             }
 
+        /* 网格向左伸出 .folder-content 的缩进，与文件夹标题同宽；缩进改由网格自身的 padding 提供，
+           图片位置不变，拖入高亮的虚线框也就和标题对齐，并与图片之间留出间距 */
         .image-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, var(--thumbnail-size, 60px));
             gap: calc(var(--thumbnail-size, 60px) * 0.15);
-            padding: 10px 0;
+            margin-left: -20px;
+            padding: 10px 8px 10px 20px;
+            border-radius: 4px;
             position: relative;
             justify-content: start;
         }
 
+            /* 用 outline 而非 border：outline 不占布局空间，拖入高亮时网格内的图片不会跳动 */
             .image-grid.drag-over {
                 background: rgba(0, 120, 212, 0.1);
-                border: 2px dashed #0078d4;
-                border-radius: 4px;
+                outline: 2px dashed #0078d4;
+                outline-offset: -2px;
             }
 
         .image-item {
@@ -332,6 +355,21 @@
                 background: #666;
             }
 
+        /* 文件夹折叠后标题闪烁一次，提示收起后所在的位置 */
+        .folder-header.highlight-fold {
+            animation: highlight-fold 0.9s ease-out;
+        }
+
+        /* 只变背景色，不加外扩的 box-shadow，闪烁范围与标题本身一致 */
+        @keyframes highlight-fold {
+            0% {
+                background: #0078d4;
+            }
+            100% {
+                background: #2d2d2d;
+            }
+        }
+
         /* 右键菜单样式 */
         #context-menu {
             position: fixed;
@@ -415,6 +453,10 @@
             <span class="context-menu-icon">📁</span>
             <span>打开目录</span>
         </div>
+        <div class="context-menu-item" id="menu-paste-image" style="display: none;">
+            <span class="context-menu-icon">📋</span>
+            <span>粘贴图片</span>
+        </div>
         <div class="context-menu-item" id="menu-reset-scale" style="display: none;">
             <span class="context-menu-icon">🔄</span>
             <span>重置缩放倍率</span>
@@ -446,6 +488,9 @@
         let currentPreviewPath = '';
         let isPinned = false;
         let contextMenuTarget = null;
+        // 文件夹右键菜单要等宿主检查完剪贴板才弹出，用请求号丢弃过期的回复
+        let pendingFolderContextMenu = null;
+        let folderContextMenuRequestId = 0;
         let enableFilenameSearch = false;
         let baseThumbnailSize = 80;
         let enableCtrlScrollResize = true;
@@ -463,6 +508,7 @@
         let imageObserver = null;
         const activeImages = new Set();
         const imageUnloadTimers = new Map();
+        let appHidden = false;
 
         function showToast(message, type = 'info') {
             const container = document.getElementById('toast-container');
@@ -518,7 +564,10 @@
                 if (entry.isIntersecting) {
                     img.dataset.inView = '1';
                     clearUnloadTimer(img);
-                    loadImage(img);
+                    // 窗口隐藏期间（如文件变化导致重新渲染）只记录可见状态，显示时再加载
+                    if (!appHidden) {
+                        loadImage(img);
+                    }
                 } else {
                     img.dataset.inView = '0';
                     scheduleUnload(img);
@@ -605,6 +654,30 @@
                 disposeImage(img);
             });
         }
+
+        // 窗口隐藏后页面不再渲染，懒加载的定时卸载与数量上限都不会触发，已解码的图片会一直占着内存。
+        // 隐藏时主动释放（保留观察关系），显示时重新加载仍在视口内的图片
+        function setAppVisibility(visible) {
+            if (appHidden === !visible) return;
+            appHidden = !visible;
+
+            if (appHidden) {
+                for (const img of Array.from(activeImages)) {
+                    unloadImage(img);
+                }
+                // 长按预览的大图也一并释放
+                hidePreview();
+                document.getElementById('preview-image').src = PLACEHOLDER_SRC;
+            } else {
+                document.querySelectorAll('#content img[data-src]').forEach(img => {
+                    if (img.dataset.inView === '1') {
+                        loadImage(img);
+                    }
+                });
+            }
+        }
+
+        document.addEventListener('visibilitychange', () => setAppVisibility(!document.hidden));
 
         function saveState() {
             // 只在非搜索状态下保存展开状态
@@ -839,6 +912,68 @@
             filteredData.forEach(folder => {
                 renderFolder(folder, content, '');
             });
+
+            // 记下标题高度，子文件夹标题吸顶时按层级依次排在上级标题下方。
+            // 用 getBoundingClientRect 取精确的小数高度，offsetHeight 取整后会在堆叠的标题之间留出缝隙
+            const firstHeader = content.querySelector('.folder-header');
+            const headerHeight = firstHeader ? firstHeader.getBoundingClientRect().height : 0;
+            if (headerHeight > 0) {
+                content.style.setProperty('--folder-header-height', headerHeight + 'px');
+            }
+
+            scheduleStuckHeadersUpdate();
+        }
+
+        // 标记当前处于吸顶状态的文件夹标题（只有展开的文件夹标题才会吸顶）
+        let stuckHeadersFrame = 0;
+        function scheduleStuckHeadersUpdate() {
+            if (stuckHeadersFrame) return;
+            stuckHeadersFrame = requestAnimationFrame(() => {
+                stuckHeadersFrame = 0;
+                updateStuckHeaders();
+            });
+        }
+
+        function updateStuckHeaders() {
+            const container = document.getElementById('content');
+            const containerTop = container.getBoundingClientRect().top;
+
+            document.querySelectorAll('.folder-header.stuck').forEach(header => {
+                if (!header.nextElementSibling?.classList.contains('expanded')) {
+                    header.classList.remove('stuck');
+                }
+            });
+
+            document.querySelectorAll('.folder-content.expanded').forEach(content => {
+                const header = content.previousElementSibling;
+                if (!header || !header.classList.contains('folder-header')) return;
+                const stickyTop = parseFloat(getComputedStyle(header).top) || 0;
+                const isStuck = header.getBoundingClientRect().top <= containerTop + stickyTop + 0.5;
+                header.classList.toggle('stuck', isStuck);
+            });
+        }
+
+        document.getElementById('content').addEventListener('scroll', scheduleStuckHeadersUpdate, { passive: true });
+        window.addEventListener('resize', scheduleStuckHeadersUpdate);
+
+        // 折叠后若标题已被滚出视口（在吸顶位置之上），滚动使其回到吸顶位置；标题仍可见时不滚动
+        function scrollHeaderIntoViewIfHidden(header) {
+            const container = document.getElementById('content');
+            const stickyTop = parseFloat(getComputedStyle(header).top) || 0;
+            const offset = header.getBoundingClientRect().top - container.getBoundingClientRect().top - stickyTop;
+            if (offset < 0) {
+                container.scrollTop += offset;
+            }
+        }
+
+        // 标题闪烁一次；先移除再添加类名，保证连续折叠时动画能重新触发
+        function flashHighlight(header) {
+            header.classList.remove('highlight-fold');
+            void header.offsetWidth;
+            header.classList.add('highlight-fold');
+            header.addEventListener('animationend', () => {
+                header.classList.remove('highlight-fold');
+            }, { once: true });
         }
 
         function renderFolder(folder, parent, pathPrefix) {
@@ -876,9 +1011,12 @@
             const header = document.createElement('div');
             header.className = 'folder-header';
             header.dataset.folderPath = folder.Path;
+            header.dataset.folderName = folder.Name;
+            // 文件夹层级（顶层为 0），决定吸顶时的位置
+            header.style.setProperty('--depth', pathPrefix ? pathPrefix.split('/').length - 1 : 0);
             header.innerHTML = `
                         <svg class='folder-arrow${isExpanded ? ' expanded' : ''}' viewBox='0 0 16 16' fill='currentColor'>
-                            <path d='M6 12l6-6-6-6v12z'/>
+                            <path d='M5 3l6 6-6 6z'/>
                         </svg>
                         <span class='folder-name'>${folder.Name}</span>
                         <span class='folder-count'>${totalImages}</span>
@@ -903,29 +1041,22 @@
                     element: header
                 };
                 
-                // 显示/隐藏重置缩放选项
-                const resetScaleItem = document.getElementById('menu-reset-scale');
-                const openLocationItem = document.getElementById('menu-open-location');
-                const deleteItem = document.getElementById('menu-delete');
-                const setRemarkItem = document.getElementById('menu-set-remark');
-                
                 // 检查是否有自定义缩放（包括最近使用表情）
-                const hasCustomScale = (folder.Path === '' || folder.Path === null) ? 
-                    folderScales[''] !== undefined : 
+                const hasCustomScale = (folder.Path === '' || folder.Path === null) ?
+                    folderScales[''] !== undefined :
                     folderScales[folder.Path] !== undefined;
-                    
-                if (hasCustomScale) {
-                    resetScaleItem.style.display = 'block';
-                } else {
-                    resetScaleItem.style.display = 'none';
-                }
-                
-                // 文件夹标题右键菜单，隐藏删除选项和备注选项
-                openLocationItem.style.display = 'block';
-                deleteItem.style.display = 'none';
-                if (setRemarkItem) setRemarkItem.style.display = 'none';
-                
-                showContextMenu(e.clientX, e.clientY);
+
+                // 先请宿主检查剪贴板里有没有可粘贴的图片，收到 showFolderContextMenu 回复后再弹出菜单
+                const requestId = ++folderContextMenuRequestId;
+                pendingFolderContextMenu = { requestId, hasCustomScale };
+
+                window.chrome.webview.postMessage(JSON.stringify({
+                    type: 'prepareFolderContextMenu',
+                    targetPath: folder.Path,
+                    x: e.clientX,
+                    y: e.clientY,
+                    requestId
+                }));
             });
 
             header.onclick = () => {
@@ -960,7 +1091,12 @@
                     if (content.dataset.rendered === '1') {
                         clearFolderContent(content);
                     }
+                    // 收起后提示文件夹所在位置
+                    scrollHeaderIntoViewIfHidden(header);
+                    flashHighlight(header);
                 }
+
+                scheduleStuckHeadersUpdate();
             };
 
             setupDropZone(header);
@@ -978,6 +1114,7 @@
                 const grid = document.createElement('div');
                 grid.className = 'image-grid';
                 grid.dataset.folderPath = folder.Path;
+                grid.dataset.folderName = folder.Name;
 
                 // 应用文件夹特定的缩放比例
                 if (folderScales[folder.Path]) {
@@ -1012,63 +1149,92 @@
             content.dataset.rendered = '0';
         }
 
+        // 拖入高亮：同一文件夹的标题和图片网格是同一个拖放目标，一起高亮
+        let activeDropPath = null;
+        let dropLeaveTimer = null;
+
+        function showDropHighlight(folderPath) {
+            // 拖拽经过区域时 dragover 会持续触发（约每 50ms 一次），
+            // 一段时间没收到就说明拖拽已离开或被取消（如按 Esc），兜底清除高亮
+            clearTimeout(dropLeaveTimer);
+            dropLeaveTimer = setTimeout(clearDropHighlight, 200);
+
+            if (activeDropPath === folderPath) return;
+            clearDropHighlight();
+            activeDropPath = folderPath;
+            const escaped = CSS.escape(folderPath);
+            document.querySelectorAll(
+                `.folder-header[data-folder-path="${escaped}"], .image-grid[data-folder-path="${escaped}"]`
+            ).forEach(el => el.classList.add('drag-over'));
+        }
+
+        function clearDropHighlight() {
+            clearTimeout(dropLeaveTimer);
+            dropLeaveTimer = null;
+            activeDropPath = null;
+            document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+            hideDropIndicator();
+        }
+
         function setupDropZone(element) {
+            element.addEventListener('dragenter', (e) => {
+                e.preventDefault();
+            });
+
             element.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
 
-                // 检查是否是最近表情分组
-                const folderName = element.querySelector('.folder-name')?.textContent;
+                // 最近使用分组（路径为空）不允许拖入，显示禁止光标
                 const folderPath = element.dataset.folderPath;
-
-                if (folderName === '最近使用' || folderPath === '') {
-                    // 最近表情分组不允许拖入，显示禁止光标
+                if (!folderPath) {
                     e.dataTransfer.dropEffect = 'none';
+                    clearDropHighlight();
                     return;
                 }
 
-                element.classList.add('drag-over');
+                showDropHighlight(folderPath);
                 updateDropIndicator(e, element);
             });
 
             element.addEventListener('dragleave', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                element.classList.remove('drag-over');
-                hideDropIndicator();
+
+                // 从区域本身移到其中的缩略图上也会触发 dragleave（并从子元素冒泡上来），
+                // 指针仍在同一文件夹的拖放区域内时不清除高亮，否则会反复闪烁
+                const nextZone = e.relatedTarget?.closest?.('.folder-header, .image-grid');
+                if (nextZone && nextZone.dataset.folderPath === element.dataset.folderPath) return;
+                const rect = element.getBoundingClientRect();
+                if (!e.relatedTarget &&
+                    e.clientX > rect.left && e.clientX < rect.right &&
+                    e.clientY > rect.top && e.clientY < rect.bottom) return;
+
+                clearDropHighlight();
             });
 
             element.addEventListener('drop', async (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                element.classList.remove('drag-over');
-                hideDropIndicator();
+                clearDropHighlight();
 
                 const folderPath = element.dataset.folderPath;
-                const folderName = element.querySelector('.folder-name')?.textContent;
 
                 // 检查是否是最近表情分组
-                if (folderName === '最近使用' || !folderPath) {
+                if (!folderPath) {
                     showToast('不能将文件拖入"最近使用"分组', 'error');
                     return;
                 }
 
-                const files = [];
+                // 先同步收集文件引用：第一次 await 之后 dataTransfer 就进入保护模式，后续文件无法再读取
+                const imageFiles = Array.from(e.dataTransfer.files).filter(file => file.type.startsWith('image/'));
 
-                // 处理拖放的文件
-                for (let i = 0; i < e.dataTransfer.files.length; i++) {
-                    const file = e.dataTransfer.files[i];
-                    if (file.type.startsWith('image/')) {
-                        // 读取文件内容
-                        const content = await readFileAsBase64(file);
-                        files.push({
-                            name: file.name,
-                            content: content
-                        });
-                    }
-                }
+                if (imageFiles.length > 0) {
+                    const files = await Promise.all(imageFiles.map(async file => ({
+                        name: file.name,
+                        content: await readFileAsBase64(file)
+                    })));
 
-                if (files.length > 0) {
                     window.chrome.webview.postMessage(JSON.stringify({
                         type: 'dropFiles',
                         files: files,
@@ -1093,16 +1259,10 @@
 
         function updateDropIndicator(e, element) {
             const indicator = document.getElementById('drop-indicator');
-            const folderName = element.querySelector('.folder-name')?.textContent || '此文件夹';
+            const folderName = element.dataset.folderName || '此文件夹';
 
-            // 检查是否是最近表情分组
-            if (folderName === '最近使用') {
-                indicator.textContent = `不能拖入"${folderName}"`;
-                indicator.style.color = '#ff4444';
-            } else {
-                indicator.textContent = `拖放到 ${folderName}`;
-                indicator.style.color = '#ffffff';
-            }
+            indicator.textContent = `拖放到 ${folderName}`;
+            indicator.style.color = '#ffffff';
 
             indicator.style.display = 'block';
             indicator.style.left = e.clientX + 10 + 'px';
@@ -1169,7 +1329,7 @@
             // 点击复制
             item.onclick = (e) => {
                 e.stopPropagation();
-                if (!isMouseDown) {
+                if (e.button === 0 && !isMouseDown) {
                     window.chrome.webview.postMessage(JSON.stringify({
                         type: 'copyImage',
                         path: imagePath
@@ -1182,10 +1342,12 @@
             item.oncontextmenu = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                pendingFolderContextMenu = null;
                 contextMenuTarget = imagePath;
-                
+
                 // 恢复显示所有选项
                 document.getElementById('menu-open-location').style.display = 'block';
+                document.getElementById('menu-paste-image').style.display = 'none';
                 document.getElementById('menu-delete').style.display = 'block';
                 document.getElementById('menu-reset-scale').style.display = 'none';
                 const setRemarkItem = document.getElementById('menu-set-remark');
@@ -1196,8 +1358,13 @@
 
             // 鼠标按下开始预览
             item.onmousedown = (e) => {
+                if (e.button !== 0 && e.button !== 1) return;
                 e.preventDefault();
                 isMouseDown = true;
+                if (e.button === 1) {
+                    showPreview(imagePath);
+                    return;
+                }
                 longPressTimer = setTimeout(() => {
                     if (isMouseDown) {
                         showPreview(imagePath);
@@ -1374,6 +1541,7 @@
         function hideContextMenu() {
             document.getElementById('context-menu').style.display = 'none';
             contextMenuTarget = null;
+            pendingFolderContextMenu = null;
         }
 
         // 右键菜单项点击事件
@@ -1383,6 +1551,16 @@
                 window.chrome.webview.postMessage(JSON.stringify({
                     type: 'openLocation',
                     path: targetPath
+                }));
+                hideContextMenu();
+            }
+        };
+
+        document.getElementById('menu-paste-image').onclick = () => {
+            if (contextMenuTarget && contextMenuTarget.type === 'folder-header' && contextMenuTarget.folderPath) {
+                window.chrome.webview.postMessage(JSON.stringify({
+                    type: 'pasteClipboardImage',
+                    targetPath: contextMenuTarget.folderPath
                 }));
                 hideContextMenu();
             }
@@ -1464,6 +1642,8 @@
                     document.getElementById('remark-save').click();
                 } else if (e.key === 'Escape') {
                     document.getElementById('remark-cancel').click();
+                    // 只关闭备注弹窗，不再冒泡到文档级 ESC 处理而隐藏窗口
+                    e.stopPropagation();
                 }
             });
         }
@@ -1475,10 +1655,20 @@
             }
         });
 
-        // 按ESC键隐藏菜单
+        // ESC键：有浮层时先关闭浮层，没有浮层才隐藏窗口
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
+            if (e.key !== 'Escape') {
+                return;
+            }
+
+            if (document.getElementById('context-menu').style.display === 'block') {
                 hideContextMenu();
+            } else if (document.getElementById('remark-modal').style.display === 'flex') {
+                document.getElementById('remark-cancel').click();
+            } else if (currentPreviewPath) {
+                hidePreview();
+            } else {
+                window.chrome.webview.postMessage(JSON.stringify({ type: 'hideWindow' }));
             }
         });
 
@@ -1510,13 +1700,6 @@
         // 钉住按钮事件
         document.getElementById('pin-button').onclick = () => {
             window.chrome.webview.postMessage(JSON.stringify({ type: 'togglePin' }));
-        };
-
-        // ESC键关闭窗口
-        document.onkeydown = (e) => {
-            if (e.key === 'Escape') {
-                window.chrome.webview.postMessage(JSON.stringify({ type: 'hideWindow' }));
-            }
         };
 
         // 防止默认拖放行为
@@ -1629,7 +1812,34 @@
         function handleMessage(message) {
             if (message.type === 'showToast') {
                 showToast(message.text, message.toastType);
+            } else if (message.type === 'showFolderContextMenu') {
+                showFolderContextMenu(message);
+            } else if (message.type === 'appVisibility') {
+                setAppVisibility(message.visible);
             }
+        }
+
+        function showFolderContextMenu(message) {
+            // 回复已过期（期间又右键了别处或菜单已关闭）
+            if (!pendingFolderContextMenu || pendingFolderContextMenu.requestId !== message.requestId) {
+                return;
+            }
+            if (!contextMenuTarget || contextMenuTarget.type !== 'folder-header') {
+                pendingFolderContextMenu = null;
+                return;
+            }
+
+            // 「最近使用」分组没有对应的文件夹，不显示打开目录和粘贴图片
+            const isRealFolder = !!contextMenuTarget.folderPath;
+            document.getElementById('menu-reset-scale').style.display = pendingFolderContextMenu.hasCustomScale ? 'block' : 'none';
+            document.getElementById('menu-open-location').style.display = isRealFolder ? 'block' : 'none';
+            document.getElementById('menu-paste-image').style.display = isRealFolder && message.canPasteImage ? 'block' : 'none';
+            document.getElementById('menu-delete').style.display = 'none';
+            const setRemarkItem = document.getElementById('menu-set-remark');
+            if (setRemarkItem) setRemarkItem.style.display = 'none';
+
+            pendingFolderContextMenu = null;
+            showContextMenu(message.x, message.y);
         }
     </script>
 </body>
