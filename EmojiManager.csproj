@@ -14,6 +14,27 @@
     <AssemblyVersion>1.2.6</AssemblyVersion>
     <FileVersion>1.2.6</FileVersion>
     <ApplicationIcon>icon.ico</ApplicationIcon>
+
+    <!-- 只面向 x64 Windows：固定运行时标识，原生依赖直接平铺到输出目录，不再生成 runtimes\win-x64\native 嵌套目录；
+         输出路径不追加 win-x64，保持 bin\Debug\net10.0-windows 不变 -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+  </PropertyGroup>
+
+  <!-- 发布：依赖 .NET 桌面运行时的单文件 exe，托管程序集、runtimeconfig 与 WebView2Loader.dll 都打进 exe 内部 -->
+  <PropertyGroup>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <!-- 不发布依赖包附带的 API 文档 xml -->
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+  </PropertyGroup>
+
+  <!-- Release 的调试符号嵌入 exe，不单独生成 pdb，异常堆栈仍带行号 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>embedded</DebugType>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,12 +43,41 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 用户可自定义的文件保持独立，不打进单文件 exe -->
     <None Update="EmojiManager.html">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </None>
     <None Update="icon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </None>
   </ItemGroup>
+
+  <!-- Release 发布后打包 zip：只收录用户运行所需的文件（exe + 可自定义的 html 与图标），
+       发布目录里残留的旧文件不会被带进压缩包 -->
+  <Target Name="PackageReleaseZip" AfterTargets="Publish" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <_ReleaseZipStage>$(IntermediateOutputPath)release-zip\</_ReleaseZipStage>
+      <_ReleaseZipFile>$(MSBuildProjectDirectory)\$(BaseOutputPath)$(Configuration)\EmojiManager-v$(FileVersion)-win-x64.zip</_ReleaseZipFile>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <_ReleaseZipContent Include="$(PublishDir)$(AssemblyName).exe;$(PublishDir)EmojiManager.html;$(PublishDir)icon.ico" />
+      <_PublishedFiles Include="$(PublishDir)**\*" />
+      <_UnpackagedFiles Include="@(_PublishedFiles)" Exclude="@(_ReleaseZipContent)" />
+    </ItemGroup>
+
+    <Error Condition="!Exists('%(_ReleaseZipContent.FullPath)')" Text="发布目录缺少文件：%(_ReleaseZipContent.FullPath)" />
+    <!-- 新增依赖若产生了未打进 exe 的文件，在这里提醒，避免压缩包缺文件 -->
+    <Warning Condition="'@(_UnpackagedFiles)' != ''" Text="以下发布文件未收录进 zip，请确认是否为运行所需：@(_UnpackagedFiles->'%(Filename)%(Extension)', ', ')" />
+
+    <RemoveDir Directories="$(_ReleaseZipStage)" />
+    <Copy SourceFiles="@(_ReleaseZipContent)" DestinationFolder="$(_ReleaseZipStage)EmojiManager\" />
+    <ZipDirectory SourceDirectory="$(_ReleaseZipStage)" DestinationFile="$(_ReleaseZipFile)" Overwrite="true" />
+    <Message Importance="high" Text="EmojiManager -> $(_ReleaseZipFile)" />
+  </Target>
 
 </Project>
