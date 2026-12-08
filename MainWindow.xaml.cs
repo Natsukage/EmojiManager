@@ -477,6 +477,17 @@ namespace EmojiManager
             // 页面不需要麦克风、摄像头等任何设备权限,统一拒绝,防止运行时意外激活音频设备
             WebView.CoreWebView2.PermissionRequested += OnPermissionRequested;
 
+            // 文件落在页面没有接管的位置时，WebView2 默认会新开窗口（或在当前页导航）显示该文件，
+            // 页面本身不需要任何新窗口和外部导航，统一拦截
+            WebView.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true;
+            WebView.CoreWebView2.NavigationStarting += (_, e) =>
+            {
+                if (e.Uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+                {
+                    e.Cancel = true;
+                }
+            };
+
             // 设置虚拟主机映射以访问本地文件
             await SetupVirtualHostMapping();
 

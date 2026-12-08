@@ -167,16 +167,26 @@
                 background: #3c3c3c;
             }
 
-            .folder-header.drag-over {
-                background: #0078d4;
-                box-shadow: 0 0 0 2px rgba(0, 120, 212, 0.5);
+            /* 吸顶状态：用背景色向上填充 10px，盖住与上级标题之间的缝隙和圆角缺口，
+               避免下方滚动的内容从缝里漏出来。上级标题层级更高，会盖在这条填充之上。
+               只在吸顶时启用，否则会遮住上方网格的底部（例如拖入高亮的虚线） */
+            .folder-header.stuck {
+                box-shadow: 0 -10px 0 0 #1e1e1e;
             }
 
+            /* 与下方图片网格的拖入高亮保持一致；不用外扩的 box-shadow，避免高亮比标题大一圈 */
+            .folder-header.drag-over {
+                background: #0078d4;
+            }
+
+        /* 三角形的包围盒中心在 (8, 9)，绕该点旋转，折叠/展开两种状态的中心一致，
+           都与文字的视觉中线对齐（CJK 字形的视觉中心略低于行盒中心） */
         .folder-arrow {
             width: 16px;
             height: 16px;
             margin-right: 8px;
             transition: transform 0.2s;
+            transform-origin: 8px 9px;
         }
 
             .folder-arrow.expanded {
@@ -204,19 +214,24 @@
                 display: block;
             }
 
+        /* 网格向左伸出 .folder-content 的缩进，与文件夹标题同宽；缩进改由网格自身的 padding 提供，
+           图片位置不变，拖入高亮的虚线框也就和标题对齐，并与图片之间留出间距 */
         .image-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, var(--thumbnail-size, 60px));
             gap: calc(var(--thumbnail-size, 60px) * 0.15);
-            padding: 10px 0;
+            margin-left: -20px;
+            padding: 10px 8px 10px 20px;
+            border-radius: 4px;
             position: relative;
             justify-content: start;
         }
 
+            /* 用 outline 而非 border：outline 不占布局空间，拖入高亮时网格内的图片不会跳动 */
             .image-grid.drag-over {
                 background: rgba(0, 120, 212, 0.1);
-                border: 2px dashed #0078d4;
-                border-radius: 4px;
+                outline: 2px dashed #0078d4;
+                outline-offset: -2px;
             }
 
         .image-item {
@@ -345,14 +360,13 @@
             animation: highlight-fold 0.9s ease-out;
         }
 
+        /* 只变背景色，不加外扩的 box-shadow，闪烁范围与标题本身一致 */
         @keyframes highlight-fold {
             0% {
                 background: #0078d4;
-                box-shadow: 0 0 0 2px rgba(0, 120, 212, 0.6);
             }
             100% {
                 background: #2d2d2d;
-                box-shadow: 0 0 0 2px rgba(0, 120, 212, 0);
             }
         }
 
@@ -899,12 +913,48 @@
                 renderFolder(folder, content, '');
             });
 
-            // 记下标题高度，子文件夹标题吸顶时按层级依次排在上级标题下方
+            // 记下标题高度，子文件夹标题吸顶时按层级依次排在上级标题下方。
+            // 用 getBoundingClientRect 取精确的小数高度，offsetHeight 取整后会在堆叠的标题之间留出缝隙
             const firstHeader = content.querySelector('.folder-header');
-            if (firstHeader && firstHeader.offsetHeight > 0) {
-                content.style.setProperty('--folder-header-height', firstHeader.offsetHeight + 'px');
+            const headerHeight = firstHeader ? firstHeader.getBoundingClientRect().height : 0;
+            if (headerHeight > 0) {
+                content.style.setProperty('--folder-header-height', headerHeight + 'px');
             }
+
+            scheduleStuckHeadersUpdate();
         }
+
+        // 标记当前处于吸顶状态的文件夹标题（只有展开的文件夹标题才会吸顶）
+        let stuckHeadersFrame = 0;
+        function scheduleStuckHeadersUpdate() {
+            if (stuckHeadersFrame) return;
+            stuckHeadersFrame = requestAnimationFrame(() => {
+                stuckHeadersFrame = 0;
+                updateStuckHeaders();
+            });
+        }
+
+        function updateStuckHeaders() {
+            const container = document.getElementById('content');
+            const containerTop = container.getBoundingClientRect().top;
+
+            document.querySelectorAll('.folder-header.stuck').forEach(header => {
+                if (!header.nextElementSibling?.classList.contains('expanded')) {
+                    header.classList.remove('stuck');
+                }
+            });
+
+            document.querySelectorAll('.folder-content.expanded').forEach(content => {
+                const header = content.previousElementSibling;
+                if (!header || !header.classList.contains('folder-header')) return;
+                const stickyTop = parseFloat(getComputedStyle(header).top) || 0;
+                const isStuck = header.getBoundingClientRect().top <= containerTop + stickyTop + 0.5;
+                header.classList.toggle('stuck', isStuck);
+            });
+        }
+
+        document.getElementById('content').addEventListener('scroll', scheduleStuckHeadersUpdate, { passive: true });
+        window.addEventListener('resize', scheduleStuckHeadersUpdate);
 
         // 折叠后若标题已被滚出视口（在吸顶位置之上），滚动使其回到吸顶位置；标题仍可见时不滚动
         function scrollHeaderIntoViewIfHidden(header) {
@@ -961,11 +1011,12 @@
             const header = document.createElement('div');
             header.className = 'folder-header';
             header.dataset.folderPath = folder.Path;
+            header.dataset.folderName = folder.Name;
             // 文件夹层级（顶层为 0），决定吸顶时的位置
             header.style.setProperty('--depth', pathPrefix ? pathPrefix.split('/').length - 1 : 0);
             header.innerHTML = `
                         <svg class='folder-arrow${isExpanded ? ' expanded' : ''}' viewBox='0 0 16 16' fill='currentColor'>
-                            <path d='M6 12l6-6-6-6v12z'/>
+                            <path d='M5 3l6 6-6 6z'/>
                         </svg>
                         <span class='folder-name'>${folder.Name}</span>
                         <span class='folder-count'>${totalImages}</span>
@@ -1044,6 +1095,8 @@
                     scrollHeaderIntoViewIfHidden(header);
                     flashHighlight(header);
                 }
+
+                scheduleStuckHeadersUpdate();
             };
 
             setupDropZone(header);
@@ -1061,6 +1114,7 @@
                 const grid = document.createElement('div');
                 grid.className = 'image-grid';
                 grid.dataset.folderPath = folder.Path;
+                grid.dataset.folderName = folder.Name;
 
                 // 应用文件夹特定的缩放比例
                 if (folderScales[folder.Path]) {
@@ -1095,43 +1149,79 @@
             content.dataset.rendered = '0';
         }
 
+        // 拖入高亮：同一文件夹的标题和图片网格是同一个拖放目标，一起高亮
+        let activeDropPath = null;
+        let dropLeaveTimer = null;
+
+        function showDropHighlight(folderPath) {
+            // 拖拽经过区域时 dragover 会持续触发（约每 50ms 一次），
+            // 一段时间没收到就说明拖拽已离开或被取消（如按 Esc），兜底清除高亮
+            clearTimeout(dropLeaveTimer);
+            dropLeaveTimer = setTimeout(clearDropHighlight, 200);
+
+            if (activeDropPath === folderPath) return;
+            clearDropHighlight();
+            activeDropPath = folderPath;
+            const escaped = CSS.escape(folderPath);
+            document.querySelectorAll(
+                `.folder-header[data-folder-path="${escaped}"], .image-grid[data-folder-path="${escaped}"]`
+            ).forEach(el => el.classList.add('drag-over'));
+        }
+
+        function clearDropHighlight() {
+            clearTimeout(dropLeaveTimer);
+            dropLeaveTimer = null;
+            activeDropPath = null;
+            document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+            hideDropIndicator();
+        }
+
         function setupDropZone(element) {
+            element.addEventListener('dragenter', (e) => {
+                e.preventDefault();
+            });
+
             element.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
 
-                // 检查是否是最近表情分组
-                const folderName = element.querySelector('.folder-name')?.textContent;
+                // 最近使用分组（路径为空）不允许拖入，显示禁止光标
                 const folderPath = element.dataset.folderPath;
-
-                if (folderName === '最近使用' || folderPath === '') {
-                    // 最近表情分组不允许拖入，显示禁止光标
+                if (!folderPath) {
                     e.dataTransfer.dropEffect = 'none';
+                    clearDropHighlight();
                     return;
                 }
 
-                element.classList.add('drag-over');
+                showDropHighlight(folderPath);
                 updateDropIndicator(e, element);
             });
 
             element.addEventListener('dragleave', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                element.classList.remove('drag-over');
-                hideDropIndicator();
+
+                // 从区域本身移到其中的缩略图上也会触发 dragleave（并从子元素冒泡上来），
+                // 指针仍在同一文件夹的拖放区域内时不清除高亮，否则会反复闪烁
+                const nextZone = e.relatedTarget?.closest?.('.folder-header, .image-grid');
+                if (nextZone && nextZone.dataset.folderPath === element.dataset.folderPath) return;
+                const rect = element.getBoundingClientRect();
+                if (!e.relatedTarget &&
+                    e.clientX > rect.left && e.clientX < rect.right &&
+                    e.clientY > rect.top && e.clientY < rect.bottom) return;
+
+                clearDropHighlight();
             });
 
             element.addEventListener('drop', async (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                element.classList.remove('drag-over');
-                hideDropIndicator();
+                clearDropHighlight();
 
                 const folderPath = element.dataset.folderPath;
-                const folderName = element.querySelector('.folder-name')?.textContent;
 
                 // 检查是否是最近表情分组
-                if (folderName === '最近使用' || !folderPath) {
+                if (!folderPath) {
                     showToast('不能将文件拖入"最近使用"分组', 'error');
                     return;
                 }
@@ -1169,16 +1259,10 @@
 
         function updateDropIndicator(e, element) {
             const indicator = document.getElementById('drop-indicator');
-            const folderName = element.querySelector('.folder-name')?.textContent || '此文件夹';
+            const folderName = element.dataset.folderName || '此文件夹';
 
-            // 检查是否是最近表情分组
-            if (folderName === '最近使用') {
-                indicator.textContent = `不能拖入"${folderName}"`;
-                indicator.style.color = '#ff4444';
-            } else {
-                indicator.textContent = `拖放到 ${folderName}`;
-                indicator.style.color = '#ffffff';
-            }
+            indicator.textContent = `拖放到 ${folderName}`;
+            indicator.style.color = '#ffffff';
 
             indicator.style.display = 'block';
             indicator.style.left = e.clientX + 10 + 'px';
