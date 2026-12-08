@@ -56,12 +56,8 @@ namespace EmojiManager
         [LibraryImport("user32.dll")]
         private static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
-        [LibraryImport("user32.dll")]
-        private static partial void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-
-        private const byte VkControl = 0x11;
-        private const byte VkV = 0x56;
-        private const uint KeyeventfKeyup = 0x0002;
+        private const ushort VkControl = 0x11;
+        private const ushort VkV = 0x56;
 
         private IntPtr _lastActiveWindow = IntPtr.Zero;
         private IntPtr _previousForegroundWindow = IntPtr.Zero;

@@ -92,6 +92,59 @@ namespace EmojiManager
             public int Bottom;
         }
 
+        [LibraryImport("user32.dll", SetLastError = true)]
+        private static partial uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
+
+        [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+        private static partial uint MapVirtualKey(uint uCode, uint uMapType);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Input
+        {
+            public uint type;
+            public InputUnion u;
+        }
+
+        // 联合体必须包含最大的成员 MOUSEINPUT，否则 cbSize 与系统期望不符，SendInput 会直接失败
+        [StructLayout(LayoutKind.Explicit)]
+        private struct InputUnion
+        {
+            [FieldOffset(0)] public MouseInput mi;
+            [FieldOffset(0)] public KeybdInput ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MouseInput
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KeybdInput
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        private const uint InputKeyboard = 1;
+        private const uint KeyeventfKeyup = 0x0002;
+        private const uint MapvkVkToVsc = 0;
+
+        // 目标窗口刚被激活时，QQNT（Chromium）把焦点交给输入框、输入法切换输入上下文都是异步完成的，
+        // 立即发送按键会让 Ctrl 和 V 落在切换前后的不同上下文里，输入法把 V 当作普通字母输入
+        private const int FocusSettleDelayMs = 40;
+
+        // Ctrl 按下后稍等再按 V，确保输入法先处理完 Ctrl，再收到 V 时能识别为组合键而放行
+        private const int CtrlToVDelayMs = 15;
+
         private const int SwRestore = 9;
         private const uint ProcessQueryLimitedInformation = 0x1000;
 
@@ -113,7 +166,7 @@ namespace EmojiManager
         /// 1. 前台已是记录的目标进程 → 立即发送；
         /// 2. 否则强制激活记录的目标窗口，最多等 200ms 确认前台进程后发送，前台被其他进程占据则中止；
         /// 3. 没有记录时等待系统自然交还焦点，交还给目标列表内的进程才发送。
-        /// 未配置目标进程或校验失败时只复制不粘贴
+        /// 每条路径发送前都再等焦点落稳并复核前台进程。未配置目标进程或校验失败时只复制不粘贴
         /// </summary>
         private async void RestoreFocusAndPaste()
         {
@@ -156,9 +209,10 @@ namespace EmojiManager
                             ForceActivateWindow(preferred);
                         }
 
-                        if (!IsStalePaste(myGeneration))
+                        // 前台通常是刚因隐藏本窗口才交还给目标的，同样要等焦点落稳
+                        if (await WaitForFocusSettledAsync(expectedProcess, selfHandle) && !IsStalePaste(myGeneration))
                         {
-                            SendCtrlV();
+                            await SendCtrlVAsync();
                         }
                         return;
                     }
@@ -190,9 +244,11 @@ namespace EmojiManager
                     }
 
                     // 焦点归属的查询在部分场景不可靠，所以焦点未确认时仍然发送，只在前台进程不符时中止
-                    if (foregroundMatched && !IsStalePaste(myGeneration))
+                    if (foregroundMatched &&
+                        await WaitForFocusSettledAsync(expectedProcess, selfHandle) &&
+                        !IsStalePaste(myGeneration))
                     {
-                        SendCtrlV();
+                        await SendCtrlVAsync();
                     }
                     return;
                 }
@@ -215,9 +271,10 @@ namespace EmojiManager
                     {
                         ForceActivateWindow(foreground);
                     }
-                    if (!IsStalePaste(myGeneration))
+                    if (await WaitForFocusSettledAsync(GetWindowProcessName(foreground), selfHandle) &&
+                        !IsStalePaste(myGeneration))
                     {
-                        SendCtrlV();
+                        await SendCtrlVAsync();
                     }
                     return;
                 }
@@ -245,13 +302,73 @@ namespace EmojiManager
         /// </summary>
         private bool IsStalePaste(long myGeneration) => _copyGeneration != myGeneration;
 
-        private void SendCtrlV()
+        /// <summary>
+        /// 等待目标窗口内部的焦点与输入法上下文切换完成，再确认前台仍是目标进程
+        /// </summary>
+        private static async Task<bool> WaitForFocusSettledAsync(string expectedProcess, IntPtr selfHandle)
         {
-            _pastedGeneration = _copyGeneration;
-            keybd_event(VkControl, 0, 0, UIntPtr.Zero);
-            keybd_event(VkV, 0, 0, UIntPtr.Zero);
-            keybd_event(VkV, 0, KeyeventfKeyup, UIntPtr.Zero);
-            keybd_event(VkControl, 0, KeyeventfKeyup, UIntPtr.Zero);
+            await Task.Delay(FocusSettleDelayMs);
+
+            var foreground = GetForegroundWindow();
+            return foreground != IntPtr.Zero && foreground != selfHandle && expectedProcess.Length > 0 &&
+                   string.Equals(GetWindowProcessName(foreground), expectedProcess, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 发送 Ctrl+V：用 SendInput 批量注入并带上扫描码（与真实按键一致），
+        /// Ctrl 按下后间隔片刻再发送 V，无论中途是否出错都保证 Ctrl 被抬起，避免残留按下状态
+        /// </summary>
+        private async Task SendCtrlVAsync()
+        {
+            var ctrlScan = (ushort)MapVirtualKey(VkControl, MapvkVkToVsc);
+            var vScan = (ushort)MapVirtualKey(VkV, MapvkVkToVsc);
+
+            if (SendKeys(KeyInput(VkControl, ctrlScan, false)) == 0)
+            {
+                return; // 注入被拒绝（如目标以管理员权限运行），Ctrl 并未按下
+            }
+
+            var completed = false;
+            try
+            {
+                await Task.Delay(CtrlToVDelayMs);
+
+                // 延迟期间可能已复制了更新的表情，按发送 V 这一刻的剪贴板内容记录代号
+                _pastedGeneration = _copyGeneration;
+                completed = SendKeys(
+                    KeyInput(VkV, vScan, false),
+                    KeyInput(VkV, vScan, true),
+                    KeyInput(VkControl, ctrlScan, true)) == 3;
+            }
+            finally
+            {
+                if (!completed)
+                {
+                    SendKeys(KeyInput(VkV, vScan, true), KeyInput(VkControl, ctrlScan, true));
+                }
+            }
+        }
+
+        private static uint SendKeys(params Input[] inputs)
+        {
+            return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        }
+
+        private static Input KeyInput(ushort virtualKey, ushort scanCode, bool keyUp)
+        {
+            return new Input
+            {
+                type = InputKeyboard,
+                u = new InputUnion
+                {
+                    ki = new KeybdInput
+                    {
+                        wVk = virtualKey,
+                        wScan = scanCode,
+                        dwFlags = keyUp ? KeyeventfKeyup : 0
+                    }
+                }
+            };
         }
 
         /// <summary>
